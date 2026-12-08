@@ -112,10 +112,9 @@ export default function AgentsPage() {
     {
       title: '鉴权',
       render: (_, row) => {
-        const saved = [
-          row.hasPassword ? '已存密码' : '',
-          row.hasToken ? '已存 Token' : '',
-        ].filter(Boolean);
+        const saved = [row.hasPassword ? '已存密码' : '', row.hasToken ? '已存 Token' : ''].filter(
+          Boolean,
+        );
         return `${row.config.auth.type}${saved.length ? ` · ${saved.join(' / ')}` : ''}`;
       },
     },
@@ -189,11 +188,7 @@ export default function AgentsPage() {
         width={560}
       >
         <Form form={form} layout="vertical" onFinish={(values) => save.mutate(values)}>
-          <Form.Item
-            name="name"
-            label="名称"
-            rules={[{ required: true, message: '请输入名称' }]}
-          >
+          <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
             <Input placeholder="本地 Agent" />
           </Form.Item>
           <Form.Item
@@ -218,10 +213,7 @@ export default function AgentsPage() {
               ]}
             />
           </Form.Item>
-          <Form.Item
-            noStyle
-            shouldUpdate={(prev, cur) => prev.authType !== cur.authType}
-          >
+          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.authType !== cur.authType}>
             {({ getFieldValue }) =>
               getFieldValue('authType') === 'login' ? (
                 <>

@@ -1,7 +1,8 @@
-import { sql } from 'kysely';
 import type { Kysely } from 'kysely';
+import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '@testagent/db';
 import type { RunTypeInfo } from '@testagent/shared';
+import { RunLogWriter } from './log-writer.js';
 
 /** 可跑的评测类型。Demo 执行器用于打通链路，Promptfoo 执行器后续接入 */
 export const RUN_TYPES: RunTypeInfo[] = [
@@ -12,12 +13,14 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 
 class Runner {
   private db: Kysely<Database> | null = null;
+  private logger: FastifyBaseLogger | null = null;
   private queue: string[] = [];
   private active: string | null = null;
   private stopped = false;
 
-  start(db: Kysely<Database>): void {
+  start(db: Kysely<Database>, logger?: FastifyBaseLogger): void {
     this.db = db;
+    this.logger = logger ?? null;
     this.stopped = false;
     void this.pump();
   }
@@ -41,7 +44,7 @@ class Runner {
       await this.execute(id);
     } catch (err) {
       // execute 内部已落库失败状态；这里兜底避免队列停摆
-      console.error('runner crashed', err);
+      this.logger?.error({ err, runId: id }, '[runner] 运行执行崩溃');
     } finally {
       this.active = null;
       if (!this.stopped) void this.pump();
@@ -50,32 +53,29 @@ class Runner {
 
   private async execute(id: string): Promise<void> {
     const db = this.db!;
-    const run = await db
-      .selectFrom('runs')
-      .selectAll()
-      .where('id', '=', id)
-      .executeTakeFirst();
+    const run = await db.selectFrom('runs').selectAll().where('id', '=', id).executeTakeFirst();
     if (!run || run.status !== 'queued') return;
 
-    await db
-      .updateTable('runs')
-      .set({ status: 'running', started_at: new Date(), updated_at: new Date() })
-      .where('id', '=', id)
-      .execute();
-    await this.log(id, `[${new Date().toISOString()}] run ${id} (${run.type}) started\n`);
-
+    const writer = new RunLogWriter(db, id, this.logger ?? undefined);
     try {
+      await db
+        .updateTable('runs')
+        .set({ status: 'running', started_at: new Date(), updated_at: new Date() })
+        .where('id', '=', id)
+        .execute();
+      writer.append(`[${new Date().toISOString()}] run ${id} (${run.type}) started\n`);
+
       if (run.type !== 'demo') {
         throw new Error(`评测类型 ${run.type} 的执行器尚未接入`);
       }
 
       await sleep(300);
-      await this.log(id, 'demo: 准备评测配置\n');
-      if (await this.isCancelled(id)) return;
+      writer.append('demo: 准备评测配置\n');
+      if (await this.isCancelled(id, writer)) return;
 
       await sleep(300);
-      await this.log(id, 'demo: 执行占位用例 1/1\n');
-      if (await this.isCancelled(id)) return;
+      writer.append('demo: 执行占位用例 1/1\n');
+      if (await this.isCancelled(id, writer)) return;
 
       const finishedAt = new Date();
       const summary = { total: 1, passed: 1, score: 100 };
@@ -83,9 +83,7 @@ class Runner {
         kind: 'demo',
         runId: id,
         generatedAt: finishedAt.toISOString(),
-        results: [
-          { caseId: 'demo-1', score: 100, note: '占位结果，接入 Promptfoo 后替换' },
-        ],
+        results: [{ caseId: 'demo-1', score: 100, note: '占位结果，接入 Promptfoo 后替换' }],
       };
 
       const succeeded = await db.transaction().execute(async (trx) => {
@@ -106,19 +104,17 @@ class Runner {
         await trx
           .insertInto('run_results')
           .values({ run_id: id, result, created_at: finishedAt })
-          .onConflict((oc) =>
-            oc.column('run_id').doUpdateSet({ result, created_at: finishedAt }),
-          )
+          .onConflict((oc) => oc.column('run_id').doUpdateSet({ result, created_at: finishedAt }))
           .execute();
         return true;
       });
 
       if (succeeded) {
-        await this.log(id, `demo: 完成，score=${summary.score}\n`);
+        writer.append(`demo: 完成，score=${summary.score}\n`);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      await this.log(id, `error: ${message}\n`);
+      writer.append(`error: ${message}\n`);
       await db
         .updateTable('runs')
         .set({
@@ -130,30 +126,21 @@ class Runner {
         .where('id', '=', id)
         .where('status', '=', 'running')
         .execute();
+    } finally {
+      await writer.close();
     }
   }
 
-  private async isCancelled(id: string): Promise<boolean> {
-    const row = await this.db!
-      .selectFrom('runs')
+  private async isCancelled(id: string, writer: RunLogWriter): Promise<boolean> {
+    const row = await this.db!.selectFrom('runs')
       .select('status')
       .where('id', '=', id)
       .executeTakeFirst();
     if (row?.status === 'cancelled') {
-      await this.log(id, 'cancelled by user\n');
+      writer.append('cancelled by user\n');
       return true;
     }
     return false;
-  }
-
-  private async log(id: string, text: string): Promise<void> {
-    await sql`
-      insert into run_logs (run_id, text, updated_at)
-      values (${id}, ${text}, now())
-      on conflict (run_id) do update
-        set text = run_logs.text || excluded.text,
-            updated_at = now()
-    `.execute(this.db!);
   }
 }
 

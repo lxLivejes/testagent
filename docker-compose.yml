@@ -6,15 +6,51 @@ services:
       POSTGRES_DB: testagent
       POSTGRES_USER: testagent
       POSTGRES_PASSWORD: testagent
+      TZ: Asia/Shanghai
+    # 只绑定本机，避免数据库直接暴露到网络
     ports:
-      - "127.0.0.1:5434:5432"
+      - '127.0.0.1:5434:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U testagent -d testagent"]
+      test: ['CMD-SHELL', 'pg_isready -U testagent -d testagent']
       interval: 5s
       timeout: 3s
       retries: 10
+    shm_size: 256mb
+    logging:
+      driver: local
+      options:
+        max-size: '5m'
+        max-file: '3'
+    restart: unless-stopped
+
+  app:
+    build:
+      context: .
+    image: testagent-app:${EVAL_IMAGE_TAG:-latest}
+    container_name: testagent-app
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      HOST: 0.0.0.0
+      PORT: '35110'
+      DATABASE_URL: postgres://testagent:testagent@db:5432/testagent
+      API_TOKEN: ${API_TOKEN:-}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      WEB_DIST: /app/apps/web/dist
+      NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=1024}
+      TZ: Asia/Shanghai
+    ports:
+      - '${EVAL_BIND:-127.0.0.1}:35110:35110'
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    logging:
+      driver: local
+      options:
+        max-size: '5m'
+        max-file: '3'
     restart: unless-stopped
 
 volumes:

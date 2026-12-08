@@ -18,7 +18,7 @@ const app = await buildApp({
 });
 
 await app.listen({ host: env.HOST, port: env.PORT });
-runner.start(db);
+runner.start(db, app.log);
 
 async function shutdown(signal: string): Promise<void> {
   app.log.info({ signal }, 'shutting down');

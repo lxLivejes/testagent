@@ -11,8 +11,7 @@ import type {
 } from '@testagent/shared';
 
 type ApiResponse<T> =
-  | { success: true; data: T }
-  | { success: false; error: { message: string; issues?: unknown } };
+  { success: true; data: T } | { success: false; error: string; message: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, {
@@ -25,7 +24,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const body = (await res.json().catch(() => null)) as ApiResponse<T> | null;
   if (!res.ok || !body || !body.success) {
     throw new Error(
-      body && !body.success ? body.error.message : `请求失败（HTTP ${res.status}）`,
+      body && !body.success ? body.message || body.error : `请求失败（HTTP ${res.status}）`,
     );
   }
   return body.data;
@@ -69,6 +68,16 @@ export const api = {
   deleteAgent: (id: string) =>
     request<{ id: string }>(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  cases: () => request<CaseItem[]>('/api/cases'),
-  baselines: () => request<BaselineItem[]>('/api/baselines'),
+  cases: (params: { page?: number; pageSize?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.pageSize) query.set('pageSize', String(params.pageSize));
+    return request<Paginated<CaseItem>>(`/api/cases?${query.toString()}`);
+  },
+  baselines: (params: { page?: number; pageSize?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.pageSize) query.set('pageSize', String(params.pageSize));
+    return request<Paginated<BaselineItem>>(`/api/baselines?${query.toString()}`);
+  },
 };

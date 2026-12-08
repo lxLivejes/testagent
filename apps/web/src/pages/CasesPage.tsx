@@ -1,10 +1,17 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Table, Typography, type TableProps } from 'antd';
 import type { CaseItem } from '@testagent/shared';
 import { api } from '../api';
 
+const PAGE_SIZE = 20;
+
 export default function CasesPage() {
-  const cases = useQuery({ queryKey: ['cases'], queryFn: api.cases });
+  const [page, setPage] = useState(1);
+  const cases = useQuery({
+    queryKey: ['cases', page],
+    queryFn: () => api.cases({ page, pageSize: PAGE_SIZE }),
+  });
 
   const columns: TableProps<CaseItem>['columns'] = [
     { title: '套件', dataIndex: 'suite' },
@@ -31,8 +38,14 @@ export default function CasesPage() {
         rowKey={(row) => `${row.suite}/${row.id}`}
         loading={cases.isLoading}
         columns={columns}
-        dataSource={cases.data ?? []}
-        pagination={false}
+        dataSource={cases.data?.items ?? []}
+        pagination={{
+          current: page,
+          pageSize: PAGE_SIZE,
+          total: cases.data?.total ?? 0,
+          onChange: setPage,
+          showSizeChanger: false,
+        }}
       />
     </>
   );

@@ -10,9 +10,15 @@ export function registerHealthRoutes(app: FastifyInstance): void {
       return ok({ ok: true, db: true, version: VERSION });
     } catch (err) {
       request.log.error(err);
-      return reply.code(503).send({ success: false, error: { message: '数据库不可用' } });
+      return reply.code(503).send({
+        success: false,
+        error: 'INTERNAL_ERROR',
+        message: '数据库不可用',
+      });
     }
   });
+}
 
+export function registerMetaRoutes(app: FastifyInstance): void {
   app.get('/api/meta', async () => ok({ version: VERSION, types: RUN_TYPES }));
 }

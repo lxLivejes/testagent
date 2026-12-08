@@ -37,7 +37,9 @@ export async function migrate(db: Kysely<Database>): Promise<string[]> {
         const checksum = createHash('sha256').update(body).digest('hex');
         await conn.transaction().execute(async (trx) => {
           await sql.raw(body).execute(trx);
-          await sql`insert into _migrations (name, checksum) values (${file}, ${checksum})`.execute(trx);
+          await sql`insert into _migrations (name, checksum) values (${file}, ${checksum})`.execute(
+            trx,
+          );
         });
         ran.push(file);
       }

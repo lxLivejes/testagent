@@ -105,9 +105,9 @@ export default function RunsPage() {
   ];
 
   const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
-  const typeOptions = (
-    meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]
-  ).map((type) => ({ value: type.id, label: type.label }));
+  const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
+    (type) => ({ value: type.id, label: type.label }),
+  );
 
   return (
     <>
