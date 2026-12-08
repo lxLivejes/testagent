@@ -1,0 +1,31 @@
+{
+  "name": "testagent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent 评测平台：Fastify + PostgreSQL + React",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "npm run build:libs && concurrently -k -n api,web -c cyan,magenta \"npm run dev -w @testagent/server\" \"npm run dev -w @testagent/web\"",
+    "dev:api": "npm run dev -w @testagent/server",
+    "dev:web": "npm run dev -w @testagent/web",
+    "build:libs": "npm run build -w @testagent/shared && npm run build -w @testagent/db",
+    "build": "npm run build:libs && npm run build -w @testagent/server && npm run build -w @testagent/web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down",
+    "db:migrate": "npm run migrate -w @testagent/db",
+    "start": "npm run start -w @testagent/server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.7.3"
+  }
+}

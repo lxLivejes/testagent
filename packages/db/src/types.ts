@@ -1,0 +1,67 @@
+import type { Generated } from 'kysely';
+
+export interface AgentsTable {
+  id: string;
+  name: string;
+  config: unknown;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+}
+
+export interface RunsTable {
+  id: string;
+  type: string;
+  status: string;
+  note: string;
+  agent_id: string | null;
+  repeat: number;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
+  started_at: Generated<Date | null>;
+  finished_at: Generated<Date | null>;
+  error: Generated<string | null>;
+  summary: Generated<unknown>;
+}
+
+export interface CasesTable {
+  suite: string;
+  id: string;
+  sort_order: number;
+  record: unknown;
+  updated_at: Generated<Date | null>;
+}
+
+export interface BaselinesTable {
+  type: string;
+  run_id: string;
+  record: unknown;
+  created_at: Generated<Date>;
+}
+
+export interface RunResultsTable {
+  run_id: string;
+  result: unknown;
+  created_at: Generated<Date>;
+}
+
+export interface RunConfigsTable {
+  run_id: string;
+  text: string;
+  created_at: Generated<Date>;
+}
+
+export interface RunLogsTable {
+  run_id: string;
+  text: string;
+  updated_at: Generated<Date>;
+}
+
+export interface Database {
+  agents: AgentsTable;
+  runs: RunsTable;
+  cases: CasesTable;
+  baselines: BaselinesTable;
+  run_results: RunResultsTable;
+  run_configs: RunConfigsTable;
+  run_logs: RunLogsTable;
+}

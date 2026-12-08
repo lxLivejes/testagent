@@ -1,0 +1,18 @@
+import { sql } from 'kysely';
+import type { FastifyInstance } from 'fastify';
+import { ok, VERSION } from '../../http.js';
+import { RUN_TYPES } from '../../runner.js';
+
+export function registerHealthRoutes(app: FastifyInstance): void {
+  app.get('/api/health', async (request, reply) => {
+    try {
+      await sql`select 1`.execute(app.db);
+      return ok({ ok: true, db: true, version: VERSION });
+    } catch (err) {
+      request.log.error(err);
+      return reply.code(503).send({ success: false, error: { message: '数据库不可用' } });
+    }
+  });
+
+  app.get('/api/meta', async () => ok({ version: VERSION, types: RUN_TYPES }));
+}

@@ -1,0 +1,74 @@
+import type {
+  AgentInput,
+  AgentPublic,
+  BaselineItem,
+  CaseItem,
+  CreateRunInput,
+  HealthResponse,
+  MetaResponse,
+  Paginated,
+  Run,
+} from '@testagent/shared';
+
+type ApiResponse<T> =
+  | { success: true; data: T }
+  | { success: false; error: { message: string; issues?: unknown } };
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers as Record<string, string> | undefined),
+    },
+  });
+  const body = (await res.json().catch(() => null)) as ApiResponse<T> | null;
+  if (!res.ok || !body || !body.success) {
+    throw new Error(
+      body && !body.success ? body.error.message : `请求失败（HTTP ${res.status}）`,
+    );
+  }
+  return body.data;
+}
+
+async function requestText(path: string): Promise<string> {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(`请求失败（HTTP ${res.status}）`);
+  return res.text();
+}
+
+export const api = {
+  health: () => request<HealthResponse>('/api/health'),
+  meta: () => request<MetaResponse>('/api/meta'),
+
+  runs: (params: { page?: number; pageSize?: number; type?: string; status?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.page) query.set('page', String(params.page));
+    if (params.pageSize) query.set('pageSize', String(params.pageSize));
+    if (params.type) query.set('type', params.type);
+    if (params.status) query.set('status', params.status);
+    return request<Paginated<Run>>(`/api/runs?${query.toString()}`);
+  },
+  run: (id: string) => request<Run>(`/api/runs/${encodeURIComponent(id)}`),
+  runLog: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/log?tail=2000`),
+  createRun: (input: CreateRunInput) =>
+    request<Run>('/api/runs', { method: 'POST', body: JSON.stringify(input) }),
+  cancelRun: (id: string) =>
+    request<Run>(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: 'POST' }),
+  deleteRun: (id: string) =>
+    request<{ id: string }>(`/api/runs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  agents: () => request<AgentPublic[]>('/api/agents'),
+  createAgent: (input: AgentInput) =>
+    request<AgentPublic>('/api/agents', { method: 'POST', body: JSON.stringify(input) }),
+  updateAgent: (id: string, input: AgentInput) =>
+    request<AgentPublic>(`/api/agents/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(input),
+    }),
+  deleteAgent: (id: string) =>
+    request<{ id: string }>(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  cases: () => request<CaseItem[]>('/api/cases'),
+  baselines: () => request<BaselineItem[]>('/api/baselines'),
+};
