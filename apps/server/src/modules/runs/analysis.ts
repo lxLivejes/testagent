@@ -114,6 +114,7 @@ interface GroupItem {
   latencies: number[];
   scores: number[];
   metrics: Record<string, { sum: number; count: number }>;
+  metricReasons: Record<string, string[]>;
   tokens: number;
   cost: number;
   reasons: string[];
@@ -138,6 +139,7 @@ export interface AnalysisCase {
   avgScore: number | null;
   minScore: number | null;
   metrics: Record<string, number | null>;
+  metricReasons: Record<string, string[]>;
   tokens: number;
   cost: number | null;
   reasons: string[];
@@ -224,6 +226,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
         latencies: [],
         scores: [],
         metrics: {},
+        metricReasons: {},
         tokens: 0,
         cost: 0,
         reasons: [],
@@ -270,6 +273,11 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       const bucket = (item.metrics[metric] ??= { sum: 0, count: 0 });
       bucket.sum += value;
       bucket.count += 1;
+      const reason = text(component.reason);
+      if (reason) {
+        const reasons = (item.metricReasons[metric] ??= []);
+        if (!reasons.includes(reason) && reasons.length < 3) reasons.push(reason);
+      }
     }
 
     if (row.success !== true) {
@@ -304,6 +312,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
         value.count ? value.sum / value.count : null,
       ]),
     ),
+    metricReasons: item.metricReasons,
     tokens: item.tokens,
     cost: round4(item.cost),
     reasons: item.reasons.slice(0, 3),

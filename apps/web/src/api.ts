@@ -10,6 +10,7 @@ import type {
   Paginated,
   Run,
   RunAnalysisResponse,
+  TrendCasesResponse,
   TrendResponse,
 } from '@testagent/shared';
 
@@ -47,6 +48,11 @@ export const api = {
     if (params.days) query.set('days', String(params.days));
     if (params.type) query.set('type', params.type);
     return request<TrendResponse>(`/api/trends?${query.toString()}`);
+  },
+  trendCases: (params: { suite: string; days?: number }) => {
+    const query = new URLSearchParams({ suite: params.suite });
+    if (params.days) query.set('days', String(params.days));
+    return request<TrendCasesResponse>(`/api/trends/cases?${query.toString()}`);
   },
 
   runs: (params: { page?: number; pageSize?: number; type?: string; status?: string } = {}) => {

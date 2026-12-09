@@ -237,6 +237,28 @@ export default function RunsPage() {
     },
   ];
 
+  interface MetricDetail {
+    metric: string;
+    weight: string | number;
+    score: string;
+    reason: string;
+  }
+
+  const metricColumns: TableProps<MetricDetail>['columns'] = [
+    { title: '维度', dataIndex: 'metric', width: 100 },
+    { title: '权重', dataIndex: 'weight', width: 70 },
+    { title: '得分', dataIndex: 'score', width: 80 },
+    { title: '说明', dataIndex: 'reason' },
+  ];
+
+  const metricRows = (row: RunAnalysisCase, weights: Record<string, number>): MetricDetail[] =>
+    Object.entries(row.metrics).map(([metric, score]) => ({
+      metric,
+      weight: weights[metric] ?? '-',
+      score: score === null ? '-' : `${(score * 100).toFixed(0)}%`,
+      reason: row.metricReasons?.[metric]?.join('；') || '-',
+    }));
+
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
     (type) => ({ value: type.id, label: type.label }),
   );
@@ -399,12 +421,32 @@ export default function RunsPage() {
                     </Tag>
                   ))}
                 </Space>
+                {Object.keys(analysisData.analysis.quality.weights).length ? (
+                  <Typography.Text type="secondary">
+                    权重：
+                    {Object.entries(analysisData.analysis.quality.weights)
+                      .map(([name, weight]) => `${name} ${weight}`)
+                      .join(' / ')}
+                    ；用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均
+                  </Typography.Text>
+                ) : null}
                 <Table<RunAnalysisCase>
                   size="small"
                   rowKey="id"
                   columns={analysisColumns}
                   dataSource={analysisData.analysis.cases}
                   pagination={false}
+                  expandable={{
+                    expandedRowRender: (row) => (
+                      <Table<MetricDetail>
+                        size="small"
+                        rowKey="metric"
+                        columns={metricColumns}
+                        dataSource={metricRows(row, analysisData.analysis.quality.weights)}
+                        pagination={false}
+                      />
+                    ),
+                  }}
                 />
                 {analysisData.comparison ? (
                   <>
@@ -441,6 +483,13 @@ export default function RunsPage() {
                   刷新
                 </Button>
                 <a href={`/api/runs/${encodeURIComponent(selectedId!)}/config`}>查看生成配置</a>
+                <a
+                  href={`/api/runs/${encodeURIComponent(selectedId!)}/result`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  查看原始结果
+                </a>
               </Space>
             )}
             <div className="log-view">{log.data || '暂无日志'}</div>

@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
 import type { AgentConfig } from '@testagent/shared';
@@ -34,6 +36,19 @@ export const PROMPTFOO_SUITE: SuiteId = 'smoke';
 
 export const SUITE_LIST = Object.keys(SUITE_SEEDS) as SuiteId[];
 
+/**
+ * provider 目录：从当前模块定位仓库根，dev(src) 与 runtime(dist) 层级一致。
+ * 必须生成绝对 file:// 路径——Promptfoo 会按配置文件所在目录（/tmp）解析相对路径。
+ */
+const PROVIDERS_DIR = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../../../../../providers',
+);
+
+function providerUrl(file: string): string {
+  return `file://${path.join(PROVIDERS_DIR, file)}`;
+}
+
 export interface CaseRecord {
   id: string;
   record: Record<string, unknown>;
@@ -45,6 +60,8 @@ export interface BuiltConfig {
   providerLabel: string;
   selectedCaseIds: string[];
   caseCount: number;
+  /** suite 全量用例数：与 caseCount 比较可判断是否为部分用例运行 */
+  suiteCaseCount: number;
   timeoutMs: number;
 }
 
@@ -84,7 +101,8 @@ export async function buildPromptfooConfig(
     throw validation(`套件 ${input.suite} 暂无用例，无法生成运行配置`);
   }
 
-  const caseIds = input.caseIds ?? cases.map((c) => c.id);
+  // 空数组与未传都表示整 suite；只有显式选中才过滤
+  const caseIds = input.caseIds?.length ? input.caseIds : cases.map((c) => c.id);
   const unknown = caseIds.filter((id) => !cases.some((c) => c.id === id));
   if (unknown.length) {
     throw validation(`未知用例：${unknown.join(', ')}`);
@@ -103,6 +121,7 @@ export async function buildPromptfooConfig(
     providerLabel: provider.label,
     selectedCaseIds: caseIds,
     caseCount: caseIds.length,
+    suiteCaseCount: cases.length,
     timeoutMs: provider.timeoutMs,
   };
 }
@@ -116,13 +135,13 @@ export function pickProvider(agentConfig: AgentConfig | undefined): {
   // Agent 类型为 agui 走 AG-UI provider，否则走对话 SSE provider
   if (format === 'agui') {
     return {
-      id: 'file://providers/agui-stream.js',
+      id: providerUrl('agui-stream.js'),
       label: 'testagent-agui',
       timeoutMs: agentConfig?.response?.timeoutMs ?? 180000,
     };
   }
   return {
-    id: 'file://providers/chat-stream.js',
+    id: providerUrl('chat-stream.js'),
     label: 'testagent-chat',
     timeoutMs: agentConfig?.response?.timeoutMs ?? 180000,
   };

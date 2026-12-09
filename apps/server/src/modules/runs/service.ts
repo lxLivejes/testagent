@@ -31,7 +31,7 @@ export function toRun(row: RunRow): Run {
     agentId: row.agent_id,
     repeat: row.repeat,
     exitCode: row.exit_code ?? null,
-    caseIds: (row.case_ids as string[] | null) ?? [],
+    caseIds: Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [],
     engine: row.engine ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -86,6 +86,8 @@ export async function createRun(
       note: input.note,
       agent_id: input.agentId ?? null,
       repeat: input.repeat,
+      // jsonb：pg 会把 JS 数组写成 PG 数组字面量，必须显式 JSON 序列化
+      case_ids: JSON.stringify(input.caseIds ?? []),
       created_at: now,
       updated_at: now,
     })
@@ -155,7 +157,7 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
 
   // 部分用例运行（caseIds 少于 suite 全量）不做 missing 对比，避免误报缺失
   const suiteCases = suite ? await listSuiteCases(db, suite) : [];
-  const caseIds = (run.case_ids as string[] | null) ?? [];
+  const caseIds = Array.isArray(run.case_ids) ? (run.case_ids as string[]) : [];
   const partial = caseIds.length > 0 && suiteCases.length > 0 && caseIds.length < suiteCases.length;
 
   return {

@@ -5,6 +5,7 @@ interface RowOptions {
   id: string;
   success?: boolean;
   metrics?: Record<string, number>;
+  metricReasons?: Record<string, string>;
   judgeError?: string;
   severity?: string;
   failureReason?: string;
@@ -14,7 +15,7 @@ function makeRow(options: RowOptions): Record<string, unknown> {
   const components = Object.entries(options.metrics ?? {}).map(([metric, score]) => ({
     pass: score >= 1,
     score,
-    reason: '',
+    reason: options.metricReasons?.[metric] ?? '',
     assertion: { type: 'javascript', metric },
   }));
   return {
@@ -63,6 +64,7 @@ describe('Promptfoo 结果评分分析', () => {
       makeRow({
         id: 'col-1',
         metrics: { tool: 1, facts: 0.5, boundary: 1, strategy: 0.8, reference: 0.9 },
+        metricReasons: { reference: '与期望话术基本一致（90 分）' },
       }),
     ]);
 
@@ -72,6 +74,7 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.summary.score).toBe(78);
     expect(analysis.quality.byMetric.reference).toBeCloseTo(0.9);
     expect(analysis.cases[0]?.score).toBe(78);
+    expect(analysis.cases[0]?.metricReasons.reference).toContain('与期望话术基本一致（90 分）');
     expect(analysis.cases[0]?.passK).toBe(true);
     expect(analysis.summary.passKRate).toBe(1);
     expect(analysis.summary.weightedPassKRate).toBe(1);

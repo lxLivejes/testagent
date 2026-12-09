@@ -146,6 +146,7 @@ GET    /api/baselines/:type
 DELETE /api/baselines/:type
 
 GET    /api/trends?days=30&type=  趋势点（运行完成时的分析摘要）
+GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例摘要，最多 200 次运行）
 ```
 
 列表默认每页 20，上限 100。设置 `API_TOKEN` 后，除 `/api/health` 外的接口要求 `Authorization: Bearer <token>`；未配置时本地开发放行。
@@ -161,8 +162,9 @@ GET    /api/trends?days=30&type=  趋势点（运行完成时的分析摘要）
 - **Promptfoo 真实评测**：`type=promptfoo`（冒烟）与 `type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。smoke 断言为 contains/forbidden/非空；collection-agent 断言为 tool/facts/boundary/strategy/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`。
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **基线**：`POST /api/runs/:id/baseline` 用完整 suite 运行的结果生成快照（`baselines.type = suite`），重复设置覆盖；部分用例运行不能设基线。`GET/DELETE /api/baselines/:type` 读取/删除。
-- **趋势**：运行完成时把分析摘要写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json；前端「趋势」页用 ECharts 按评测类型画质量分/通过率/passK 折线。
-- **单用例运行**：评测集每行「运行」按钮可发起单用例评测（`caseIds`），选 Agent + 重复次数；单用例运行不能设为基线，但会计入趋势。
+- **趋势**：运行完成时把分析摘要（含逐用例 `caseStats`、`partial`、`caseSetHash`）写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json；前端「趋势」页默认按评测类型（suite）画质量分/通过率/passK 折线，部分用例运行用菱形标记，避免与整 suite 口径混读。
+- **用例趋势**：`GET /api/trends/cases?suite=smoke&days=90` 展开各次运行的逐用例摘要，返回用例字典 + 每次运行实际跑到的用例结果；前端以热力图（用例 × 运行）展示，点击行查看单用例折线。历史运行没有逐用例摘要，热力图中显示为空白。
+- **单用例运行**：评测集每行「运行」按钮可发起单用例评测（`caseIds`），选 Agent + 重复次数；单用例运行不能设为基线，在趋势中以菱形标记，并只在该用例的热力图/折线中贡献数据。
 - **Demo 执行器**：`type=demo`（回滚/排障），保留占位执行器，不代表真实评测。
 - **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络、Promptfoo 运行器状态机与运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 

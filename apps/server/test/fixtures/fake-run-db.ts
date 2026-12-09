@@ -103,12 +103,16 @@ class RecordingRunDriver implements Driver {
         agent_id: params[4],
         repeat: Number(params[5]),
         exit_code: null,
-        case_ids: null,
+        case_ids:
+          typeof params[6] === 'string'
+            ? (JSON.parse(params[6]) as string[])
+            : ((params[6] as string[] | null) ?? null),
         engine: null,
+        analysis: null,
         summary: null,
         error: null,
-        created_at: params[6] as Date,
-        updated_at: params[7] as Date,
+        created_at: params[7] as Date,
+        updated_at: params[8] as Date,
         started_at: null,
         finished_at: null,
       };
@@ -212,7 +216,10 @@ class RecordingRunDriver implements Driver {
       .map((row) => {
         const next: Record<string, unknown> = {};
         for (const [column, paramIdx] of setPairs) {
-          next[column] = compiled.parameters[paramIdx];
+          const value = compiled.parameters[paramIdx];
+          // jsonb case_ids 写入时是 JSON 字符串，落库行保持数组形态便于断言
+          next[column] =
+            column === 'case_ids' && typeof value === 'string' ? JSON.parse(value) : value;
         }
         const updated = { ...row, ...next } as RunRowLike;
         const idx = this.store.runs.findIndex((r) => r.id === row.id);

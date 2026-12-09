@@ -131,7 +131,14 @@ describe('Promptfoo Runner', () => {
     expect(finished?.engine).toBe('promptfoo');
     expect(finished?.case_ids).toEqual(['smoke-1']);
     // fake result 的 3 行没有用例 id，分析按同一用例合并
-    expect(finished?.analysis).toMatchObject({ suite: 'smoke', cases: 1, passRate: 1 });
+    expect(finished?.analysis).toMatchObject({
+      suite: 'smoke',
+      cases: 1,
+      passRate: 1,
+      // 只选了 smoke-1（suite 共 3 条），需标记为部分运行
+      partial: true,
+      caseStats: [{ passK: true, passRate: 1 }],
+    });
     expect(store.runConfigIds).toContain('run-success');
     await waitFor(() => store.writes.some((w) => /run_logs/.test(w.sql)));
     const logWrite = store.writes.find((w) => /run_logs/.test(w.sql));
@@ -290,6 +297,7 @@ describe('运行配置生成', () => {
     const built = await m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig });
 
     expect(built.providerId).toContain('agui-stream.js');
+    expect(built.providerId).toMatch(/^file:\/\/\//);
     expect(built.caseCount).toBe(1);
     expect(built.text).toContain('recommend_collection_script');
     expect(built.text).toContain('toolCalls');
@@ -350,6 +358,23 @@ describe('运行配置生成', () => {
     expect(built.caseCount).toBe(1);
     const testCount = (built.text.match(/^ {2}- description:/gm) as string[]).length;
     expect(testCount).toBe(1);
+  });
+
+  it('caseIds 为空数组时按整 suite 生成', async () => {
+    const { db } = makeStore();
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, {
+      suite: 'smoke',
+      caseIds: [],
+      agentConfig: {
+        baseUrl: 'http://127.0.0.1:1',
+        response: { format: 'sse', timeoutMs: 1000 },
+        auth: { type: 'none' },
+      },
+    });
+    expect(built.caseCount).toBe(3);
+    const testCount = (built.text.match(/^ {2}- description:/gm) ?? []).length;
+    expect(testCount).toBe(3);
   });
 
   it('未知用例返回 VALIDATION_ERROR', async () => {

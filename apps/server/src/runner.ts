@@ -5,7 +5,7 @@ import path from 'node:path';
 import type { Kysely } from 'kysely';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '@testagent/db';
-import type { RunTypeInfo } from '@testagent/shared';
+import type { RunAnalysisSnapshot, RunTypeInfo } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
 import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
@@ -165,11 +165,12 @@ class Runner {
     if (!agent) throw new Error(`Agent 不存在：${run.agent_id}`);
     const agentConfig = (agent.config ?? {}) as AgentConfig | undefined;
 
-    const { text, providerLabel, selectedCaseIds, timeoutMs } = await buildPromptfooConfig(db, {
-      suite,
-      caseIds: run.case_ids as string[] | undefined,
-      agentConfig,
-    });
+    const { text, providerLabel, selectedCaseIds, suiteCaseCount, timeoutMs } =
+      await buildPromptfooConfig(db, {
+        suite,
+        caseIds: Array.isArray(run.case_ids) ? (run.case_ids as string[]) : undefined,
+        agentConfig,
+      });
     storeRunConfig(db, id, text);
 
     const configPath = path.join(os.tmpdir(), `promptfoo-${id}.yaml`);
@@ -321,7 +322,7 @@ class Runner {
 
       // 分析摘要落库，趋势图与列表直接读取，不重算 result.json
       const analysis = payload ? analyzePromptfooResult(payload, suite) : null;
-      const analysisSummary = analysis
+      const analysisSummary: RunAnalysisSnapshot | null = analysis
         ? {
             suite,
             score: analysis.summary.score,
@@ -335,6 +336,18 @@ class Runner {
             weightedPassKRate: analysis.summary.weightedPassKRate,
             engineVersion: analysis.engineVersion,
             caseSetHash: analysis.caseSetHash,
+            partial: selectedCaseIds.length < suiteCaseCount,
+            // 逐用例摘要用于用例维度趋势；字段保持紧凑，避免趋势查询解析大 JSON
+            caseStats: analysis.cases.map((item) => ({
+              id: item.id,
+              description: item.description,
+              severity: item.severity,
+              score: item.score,
+              passRate: item.passRate,
+              passK: item.passK,
+              flaky: item.flaky,
+              runs: item.runs,
+            })),
           }
         : null;
 
@@ -347,7 +360,7 @@ class Runner {
             updated_at: new Date(),
             exit_code: outcomeCode,
             engine: 'promptfoo',
-            case_ids: selectedCaseIds,
+            case_ids: JSON.stringify(selectedCaseIds),
             error: errorMessage,
             analysis: analysisSummary,
             summary: {

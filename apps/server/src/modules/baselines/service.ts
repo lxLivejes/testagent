@@ -108,7 +108,7 @@ export async function setBaseline(db: Kysely<Database>, runId: string): Promise<
   if (!resultRow) throw validation('运行结果尚未生成，不能设为基线');
 
   const suiteCases = await listSuiteCases(db, suite);
-  const caseIds = (run.case_ids as string[] | null) ?? [];
+  const caseIds = Array.isArray(run.case_ids) ? (run.case_ids as string[]) : [];
   if (caseIds.length > 0 && suiteCases.length > 0 && caseIds.length < suiteCases.length) {
     throw validation('部分用例运行不能设为基线，请跑完整 suite 后再设');
   }

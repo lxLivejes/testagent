@@ -151,6 +151,7 @@ describe('运行接口契约（fake db）', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().success).toBe(true);
     expect(res.json().data.id).toBeTruthy();
+    expect(res.json().data.caseIds).toEqual(['smoke-1']);
   });
 
   it('运行详情不存在返回 NOT_FOUND', async () => {
@@ -259,6 +260,17 @@ describe('运行接口契约（fake db）', () => {
     const bad = await app.inject({ method: 'GET', url: '/api/trends?days=0' });
     expect(bad.statusCode).toBe(400);
     expect(bad.json().error).toBe('VALIDATION_ERROR');
+  });
+
+  it('用例趋势接口：suite 必填，返回用例字典与运行点', async () => {
+    const okRes = await app.inject({ method: 'GET', url: '/api/trends/cases?suite=smoke' });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().data).toEqual({ cases: [], points: [] });
+
+    const missing = await app.inject({ method: 'GET', url: '/api/trends/cases' });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.json().error).toBe('VALIDATION_ERROR');
+    expect(missing.json().message).toContain('suite');
   });
 
   it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {

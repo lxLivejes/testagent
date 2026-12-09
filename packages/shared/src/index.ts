@@ -187,6 +187,8 @@ export interface RunAnalysisCase {
   avgScore: number | null;
   score: number | null;
   metrics: Record<string, number | null>;
+  /** 各维度断言给出的原因，用于解释得分（如 judge 评语） */
+  metricReasons: Record<string, string[]>;
   reasons: string[];
 }
 
@@ -255,11 +257,44 @@ export interface RunAnalysisResponse {
 
 /* ── 趋势 ──────────────────────────────────────────────────── */
 
+/** 逐用例摘要：运行完成时随 analysis 一起落库，趋势查询不重算 result.json */
+export interface RunCaseStat {
+  id: string;
+  description: string;
+  severity: string;
+  score: number | null;
+  passRate: number;
+  passK: boolean;
+  flaky: boolean;
+  runs: number;
+}
+
+/** runs.analysis 列的结构（历史行可能缺少 partial / caseStats） */
+export interface RunAnalysisSnapshot {
+  suite: string;
+  score: number | null;
+  passRate: number;
+  passKRate: number;
+  passKCount: number;
+  cases: number;
+  runs: number;
+  flakyCases: number;
+  errorRate: number;
+  weightedPassKRate: number;
+  engineVersion: string | null;
+  caseSetHash: string;
+  partial: boolean;
+  caseStats: RunCaseStat[];
+}
+
 export interface TrendPoint {
   runId: string;
   type: string;
   status: string;
   createdAt: string;
+  suite: string | null;
+  /** 部分用例运行：分数/通过率只代表选中的用例，不能与整 suite 直接比较 */
+  partial: boolean;
   score: number | null;
   passRate: number | null;
   passKRate: number | null;
@@ -273,4 +308,32 @@ export interface TrendPoint {
 
 export interface TrendResponse {
   points: TrendPoint[];
+}
+
+/** 用例维度的点：results 只包含本次运行实际跑到的用例 */
+export interface TrendCaseResult {
+  score: number | null;
+  passRate: number;
+  passK: boolean;
+  flaky: boolean;
+}
+
+export interface TrendCasePoint {
+  runId: string;
+  status: string;
+  createdAt: string;
+  partial: boolean;
+  caseSetHash: string | null;
+  results: Record<string, TrendCaseResult>;
+}
+
+export interface TrendCaseMeta {
+  id: string;
+  description: string;
+  severity: string;
+}
+
+export interface TrendCasesResponse {
+  cases: TrendCaseMeta[];
+  points: TrendCasePoint[];
 }
