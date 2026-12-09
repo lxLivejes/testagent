@@ -12,6 +12,7 @@ export const AgentAuthSchema = z.object({
 
 export const AgentResponseSchema = z.object({
   format: z.enum(['sse', 'json', 'agui']).default('sse'),
+  timeoutMs: z.number().int().positive().default(180000),
   answerField: z.string().optional(),
 });
 
@@ -70,12 +71,24 @@ export const RunSchema = z.object({
   note: z.string(),
   agentId: z.string().nullable(),
   repeat: z.number().int().positive(),
+  exitCode: z.number().nullable(),
+  caseIds: z.array(z.string()).default([]),
+  engine: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
   startedAt: z.string().nullable(),
   finishedAt: z.string().nullable(),
   error: z.string().nullable(),
-  summary: z.record(z.unknown()).nullable(),
+  summary: z
+    .object({
+      total: z.number(),
+      passed: z.number(),
+      failed: z.number(),
+      errors: z.number(),
+      passRate: z.number().optional(),
+      score: z.unknown().optional(),
+    })
+    .nullable(),
 });
 
 export type Run = z.infer<typeof RunSchema>;
@@ -84,7 +97,8 @@ export const CreateRunInputSchema = z.object({
   type: z.string().min(1).default('demo'),
   note: z.string().max(500).default(''),
   agentId: z.string().optional(),
-  repeat: z.number().int().min(1).max(10).default(1),
+  caseIds: z.array(z.string()).max(50).optional(),
+  repeat: z.number().int().min(1).max(5).default(1),
 });
 
 export type CreateRunInput = z.input<typeof CreateRunInputSchema>;
@@ -113,6 +127,8 @@ export interface RunTypeInfo {
 export interface MetaResponse {
   version: string;
   types: RunTypeInfo[];
+  suites: string[];
+  promptfooEnabled: boolean;
 }
 
 /* ── 用例 / 基线 ────────────────────────────────────────────── */

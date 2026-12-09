@@ -3,6 +3,8 @@ import type { Database } from '@testagent/db';
 import type { Paginated, Run } from '@testagent/shared';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { conflict, notFound } from '../../errors.js';
+import { analyzePromptfooResult, type AnalysisResult } from './analysis.js';
+import { suiteForType } from './config.js';
 
 export type RunRow = Selectable<Database['runs']>;
 
@@ -14,7 +16,8 @@ export interface RunListQuery extends PaginationQuery {
 export interface RunCreateInput {
   type: string;
   note: string;
-  agentId?: string;
+  agentId: string | undefined;
+  caseIds?: string[];
   repeat: number;
 }
 
@@ -26,12 +29,15 @@ export function toRun(row: RunRow): Run {
     note: row.note,
     agentId: row.agent_id,
     repeat: row.repeat,
+    exitCode: row.exit_code ?? null,
+    caseIds: (row.case_ids as string[] | null) ?? [],
+    engine: row.engine ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
     startedAt: row.started_at ? row.started_at.toISOString() : null,
     finishedAt: row.finished_at ? row.finished_at.toISOString() : null,
     error: row.error,
-    summary: (row.summary as Record<string, unknown> | null) ?? null,
+    summary: row.summary as Run['summary'] | null,
   };
 }
 
@@ -125,6 +131,25 @@ export async function getRunResult(db: Kysely<Database>, id: string): Promise<un
     .executeTakeFirst();
   if (!row) throw notFound('该运行暂无结果');
   return row.result;
+}
+
+/** 读取结果并按 suite 计算维度分与通过率（分析层，不落库） */
+export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<AnalysisResult> {
+  const run = await getRun(db, id);
+  const result = await getRunResult(db, id);
+  return analyzePromptfooResult(result, suiteForType(run.type));
+}
+
+/** 读取运行生成并入库的 Promptfoo 配置（text/plain 接口使用） */
+export async function getRunConfig(db: Kysely<Database>, id: string): Promise<string> {
+  await getRun(db, id);
+  const row = await db
+    .selectFrom('run_configs')
+    .selectAll()
+    .where('run_id', '=', id)
+    .executeTakeFirst();
+  if (!row) throw notFound('该运行暂无生成配置');
+  return row.text as string;
 }
 
 /** 关联表都有 on delete cascade，删除运行即可 */

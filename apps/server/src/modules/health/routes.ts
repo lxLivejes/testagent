@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import type { FastifyInstance } from 'fastify';
 import { ok, VERSION } from '../../http.js';
 import { RUN_TYPES } from '../../runner.js';
+import { SUITE_LIST } from '../runs/config.js';
 
 export function registerHealthRoutes(app: FastifyInstance): void {
   app.get('/api/health', async (request, reply) => {
@@ -20,5 +21,12 @@ export function registerHealthRoutes(app: FastifyInstance): void {
 }
 
 export function registerMetaRoutes(app: FastifyInstance): void {
-  app.get('/api/meta', async () => ok({ version: VERSION, types: RUN_TYPES }));
+  app.get('/api/meta', async () =>
+    ok({
+      version: VERSION,
+      types: RUN_TYPES,
+      suites: SUITE_LIST,
+      promptfooEnabled: true,
+    }),
+  );
 }

@@ -20,7 +20,7 @@ Agent 评测平台：创建运行 → 队列执行 → 记录日志/结果 → �
 ```bash
 npm install                 # 安装 workspace 依赖
 cp .env.example .env        # 本地配置（.env 不入库）
-npm run db:up               # 启动 PostgreSQL（宿主机 5434）
+npm run db:up               # 启动 PostgreSQL（宿主机 35101）
 npm run dev                 # 构建 shared/db，再启动 API(35110) + Web(5173)
 npm run build               # shared → db → server → web
 npm run typecheck           # 所有 workspace 类型检查
@@ -44,7 +44,7 @@ apps/server/src/
   errors.ts              AppError + notFound / conflict / unauthorized / validation
   common/pagination.ts   统一 page/pageSize schema
   plugins/auth.ts        createAuthenticate() 鉴权 hook
-  runner.ts              内存队列 + Demo 执行器
+  runner.ts              内存队列 + 执行器（promptfoo 子进程真实评测 / demo 回滚）
   log-writer.ts          运行日志攒批写入
   modules/<domain>/
     routes.ts            路由：Zod 校验 → 调 service → 返回包络
@@ -53,8 +53,12 @@ apps/server/src/
   test/*.test.ts         Vitest 单测与路由契约测试
 packages/db/
   migrations/NNN_*.sql   只增不改；已应用的迁移禁止编辑
-  src/{types,client,migrate}.ts
+  seeds/NNN_*.sql        示例数据（启动时按 SEED_DEMO_DATA 导入，_seeds 记账，仅首次）
+  src/{types,client,migrate,seeds}.ts
+  seed.js                幂等写入 smoke 用例（eval/cases/*.yaml）
 packages/shared/src/     Zod schema + 前后端类型；改完先 npm run build:libs
+eval/cases/*.yaml       用例种子（运行配置生成来源，不进迁移）
+providers/              Promptfoo provider（CommonJS，Promptfoo 以 file://providers/*.js 加载）
 apps/web/src/
   api.ts                 唯一 HTTP 出口
   pages/                 页面
@@ -65,6 +69,7 @@ apps/web/src/
 - 前端组件不得直接 `fetch`，一律经 `api.ts`。
 - 相对导入带 `.js` 后缀（server / packages），类型导入用 `import type`。
 - `dist/` 是构建产物，只改 `src/`，不要手改。
+- Promptfoo provider 与 `eval/`、`providers/` 是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。
 
 ## 4. 协作与变更纪律
 
@@ -166,6 +171,7 @@ apps/web/src/
   - 不得拼接 SQL；批量写必须用事务；
   - 文件下载/路径拼接必须用 `path.relative()` 校验目录穿越；
   - 密钥、密码、token 不得返回给前端或写入日志；
+  - Promptfoo 运行配置只含确定性断言（contains/forbidden/非空），密钥只经子进程环境注入，不写入 YAML/日志；
   - 不手改 `dist/`，不改已应用的迁移文件。
 
 ## 10. 数据库变更流程
@@ -192,20 +198,22 @@ apps/web/src/
 - 已有覆盖：
   - 分页 schema、Agent 对外映射（密码/token 不回显）；
   - `RunLogWriter` 批写行为（缓冲、20 条阈值、close flush）；
-  - 路由契约：鉴权 401、Zod 400、未知路由 404、健康检查 503 包络（`Fastify().inject()` + fake db）。
+  - 路由契约：鉴权 401、Zod 400、未知路由 404、健康检查 503 包络（`Fastify().inject()` + fake db）；
+  - Promptfoo 运行器状态机（成功/断言失败/非零退出/用户取消/超时/缺二进制）、运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 - DB / 集成测试待补，需单独标记，默认 `npm test` 不依赖外部环境。
 - 修 bug 先补能复现的测试；性能相关工具（worker、轮询、批写）也要有测试。
 - CI（`.github/workflows/ci.yml`）执行：`format:check → lint → typecheck → test → build`。
+- 测试放 `apps/server/test/`，fixtures 在 `apps/server/test/fixtures/`（fake promptfoo 子进程、fake run db）。
 
 ## 12. 部署编排
 
 - `docker compose up -d` 起 `app` + `db`；DB 用命名卷，重建不丢数据。
-- Dockerfile 多阶段：build 阶段装全量依赖并构建，runtime 只装生产依赖 + 拷贝 `dist` / migrations，以 `node` 用户运行。
+- Dockerfile 多阶段：build 阶段装全量依赖并构建，runtime 只装生产依赖 + 拷贝 `dist` / migrations / providers，并以 `node` 用户运行。运行时可另装 Promptfoo（`PROMPTFOO_BIN` 默认 `promptfoo`）。
 - 每个服务都有 healthcheck；`app` 通过 `depends_on.condition: service_healthy` 等 DB 就绪。
 - 环境变量三处同步：代码默认值（`apps/server/src/env.ts`）+ `.env.example` + compose 映射；必填项不设默认值。
 - 密钥只通过 `.env` / 环境变量 / 只读挂载传入，不进镜像、不进 git。
 - 日志轮转：`max-size: 5m`、`max-file: 3`；Node 服务设置堆上限；时区统一 `Asia/Shanghai`。
-- DB 端口只绑定 `127.0.0.1`（当前 5434），不对外暴露；容器访问宿主机加 `host.docker.internal:host-gateway`。
+- DB 端口映射为 `0.0.0.0:35101:5432`（当前为对外暴露，如需仅本机访问改回 `127.0.0.1`），不对外暴露的前提是保持本机绑定；容器访问宿主机加 `host.docker.internal:host-gateway`。
 - 当前单容器由 Fastify 托管 Vite 产物；若拆 nginx：`index.html` no-cache、带 hash 的资源长缓存。
 - nginx → 后端用 keepalive upstream；SSE 关闭 `proxy_buffering` / `proxy_cache`；每个 location 写全 `Host / X-Real-IP / X-Forwarded-For / X-Forwarded-Proto`。
 - 改 `.env` 后：`docker compose up -d --force-recreate <service>`。
@@ -223,7 +231,7 @@ apps/web/src/
 | 参数校验 | 每个入口 Zod | body / query / params 均 Zod | 已对齐 |
 | 列表分页 | 增长列表都分页 | runs / cases / baselines 均 `page/pageSize`，上限 100 | 已对齐 |
 | 鉴权 | 逐路由 authenticate | 受保护路由统一挂 `preHandler` scope；`API_TOKEN` 可选 | 已对齐；SSO 待接 |
-| 测试 | Vitest 分层 | 10 个单测/契约测试；DB 集成测试待补 | 部分完成 |
+| 测试 | Vitest 分层 | 18 个单测/契约测试；DB 集成测试待补 | 部分完成 |
 | lint / format / CI | 建议补齐 | ESLint + Prettier + GitHub Actions | 已补齐 |
 | 部署 | 多服务 compose + Dockerfile + healthcheck | 多阶段 Dockerfile + app/db compose + healthcheck | 已对齐（前端由 Fastify 托管） |
 | 日志写入 | 攒批写 | `RunLogWriter` 满 20 条 / 5 秒 flush | 已对齐 |
@@ -231,9 +239,11 @@ apps/web/src/
 
 ## 14. 后续开发优先级
 
-1. 用 Promptfoo 子进程执行器替换 `runner.ts` 的 Demo 分支，结果解析复用 `RunLogWriter` 的批写方式。
+1. （P0 已完成）真实评测链路：Promptfoo 子进程执行器 + 运行配置生成 + 结果解析与状态落库（`runner.ts` 的 promptfoo 分支、`modules/runs/`、`providers/`、`eval/cases/smoke.yaml`、迁移 002、种子脚本、路由与页面）。
 2. 多实例/并行执行：内存队列换 `pg-boss`，明确并发上限与资源互斥。
 3. 登录与权限：接公司 SSO/OIDC，按团队/用户做数据隔离（越权 404）。
 4. 用例编辑、基线设置/对比、趋势图表（ECharts）。
 5. 补 DB 集成测试与关键路径压测；视组织标准决定是否切 pnpm。
+
+详细任务拆解、估算与验收标准见 [`docs/development-plan.md`](docs/development-plan.md)。
 

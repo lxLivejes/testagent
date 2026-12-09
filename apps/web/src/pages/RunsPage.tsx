@@ -31,19 +31,27 @@ const statusColor: Record<string, string> = {
 interface CreateValues {
   type: string;
   note?: string;
+  agentId?: string;
   repeat: number;
+}
+
+function formatPassRate(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '-';
+  return `${((value + Number.EPSILON) * 100).toFixed(0)}%`;
 }
 
 export default function RunsPage() {
   const { message } = AntdApp.useApp();
   const queryClient = useQueryClient();
   const [form] = Form.useForm<CreateValues>();
+  const selectedType = Form.useWatch('type', form);
   const [page, setPage] = useState(1);
   const [status, setStatus] = useState<string | undefined>();
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
   const runs = useQuery({
     queryKey: ['runs', page, status],
     queryFn: () => api.runs({ page, pageSize: 20, status }),
@@ -61,10 +69,21 @@ export default function RunsPage() {
     enabled: Boolean(selectedId),
     refetchInterval: 2000,
   });
+  const config = useQuery({
+    queryKey: ['run-config', selectedId],
+    queryFn: () => api.runConfig(selectedId!),
+    enabled: Boolean(selectedId && detail.data?.engine === 'promptfoo'),
+    refetchInterval: 2000,
+  });
 
   const createRun = useMutation({
     mutationFn: (values: CreateValues) =>
-      api.createRun({ type: values.type, note: values.note ?? '', repeat: values.repeat }),
+      api.createRun({
+        type: values.type,
+        note: values.note ?? '',
+        repeat: values.repeat,
+        agentId: values.agentId,
+      }),
     onSuccess: () => {
       message.success('已加入评测队列');
       setCreateOpen(false);
@@ -80,6 +99,7 @@ export default function RunsPage() {
       message.success('已取消运行');
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
       void queryClient.invalidateQueries({ queryKey: ['run', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['run-config', selectedId] });
     },
     onError: (error: Error) => message.error(error.message),
   });
@@ -96,6 +116,18 @@ export default function RunsPage() {
       dataIndex: 'status',
       render: (value: string) => <Tag color={statusColor[value] ?? 'default'}>{value}</Tag>,
     },
+    {
+      title: '通过/失败',
+      dataIndex: 'summary',
+      render: (summary: Run['summary'] | null) =>
+        summary ? (
+          <Space size="small" wrap>
+            <Tag color="success">{summary.passed ?? 0}</Tag>
+            <Tag color="error">{summary.failed ?? 0}</Tag>
+            <Tag>{formatPassRate(summary.passRate)}</Tag>
+          </Space>
+        ) : null,
+    },
     { title: '备注', dataIndex: 'note', ellipsis: true },
     {
       title: '创建时间',
@@ -104,10 +136,22 @@ export default function RunsPage() {
     },
   ];
 
-  const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
     (type) => ({ value: type.id, label: type.label }),
   );
+  const selectedTypeKind = (meta.data?.types ?? []).find((type) => type.id === selectedType)?.kind;
+  const isPromptfoo = selectedTypeKind === 'promptfoo';
+  // 催收话术 suite 只接受 AG-UI Agent，避免选出必然失败的组合
+  const isAguiSuite = selectedType === 'collection-agent';
+  const agentOptions = (agents.data ?? [])
+    .filter((agent) => !isAguiSuite || agent.config.response.format === 'agui')
+    .map((agent) => ({ value: agent.id, label: agent.name }));
+  const agentRequired = () => ({
+    required: isPromptfoo,
+    message: '发起 Promptfoo 评测需要选择 Agent',
+  });
+
+  const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
 
   return (
     <>
@@ -160,16 +204,35 @@ export default function RunsPage() {
           form={form}
           layout="vertical"
           initialValues={{ type: 'demo', repeat: 1 }}
-          onFinish={(values) => createRun.mutate(values)}
+          onFinish={(values) => {
+            const kind = (meta.data?.types ?? []).find((type) => type.id === values.type)?.kind;
+            if (kind === 'promptfoo' && !values.agentId) {
+              message.error('发起 Promptfoo 评测需要选择 Agent');
+              return;
+            }
+            createRun.mutate(values);
+          }}
         >
           <Form.Item name="type" label="评测类型" rules={[{ required: true }]}>
-            <Select options={typeOptions} />
+            <Select
+              options={typeOptions}
+              onChange={() => form.setFieldValue('agentId', undefined)}
+            />
+          </Form.Item>
+          <Form.Item name="agentId" label="被测 Agent" rules={[agentRequired]}>
+            <Select
+              options={agentOptions}
+              allowClear
+              placeholder={
+                isAguiSuite ? '选择 AG-UI 响应格式的 Agent' : '选择 Agent（Promptfoo 评测必选）'
+              }
+            />
           </Form.Item>
           <Form.Item name="note" label="备注">
             <Input placeholder="可选" />
           </Form.Item>
-          <Form.Item name="repeat" label="重复次数">
-            <InputNumber min={1} max={10} style={{ width: '100%' }} />
+          <Form.Item name="repeat" label="重复次数" rules={[{ required: true, message: '必填' }]}>
+            <InputNumber min={1} max={5} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
       </Modal>
@@ -203,6 +266,25 @@ export default function RunsPage() {
             {detail.data.error ? (
               <Typography.Text type="danger">{detail.data.error}</Typography.Text>
             ) : null}
+            {detail.data.summary ? (
+              <Space size="small" wrap>
+                <Tag color="success">通过 {detail.data.summary.passed ?? 0}</Tag>
+                <Tag color="error">失败 {detail.data.summary.failed ?? 0}</Tag>
+                <Tag color="default">{detail.data.summary.errors ?? 0}</Tag>
+                <Tag>{formatPassRate(detail.data.summary.passRate)}</Tag>
+              </Space>
+            ) : null}
+            {config.isLoading || !config.data ? (
+              <Typography.Text>加载生成配置…</Typography.Text>
+            ) : (
+              <Space>
+                <Typography.Text>生成配置（不含密钥）：</Typography.Text>
+                <Button type="link" onClick={() => config.refetch()}>
+                  刷新
+                </Button>
+                <a href={`/api/runs/${encodeURIComponent(selectedId!)}/config`}>查看生成配置</a>
+              </Space>
+            )}
             <div className="log-view">{log.data || '暂无日志'}</div>
           </Space>
         )}

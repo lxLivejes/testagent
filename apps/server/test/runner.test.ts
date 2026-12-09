@@ -1,0 +1,352 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { makeFakeRunDb, type RunFakeStore } from './fixtures/fake-run-db.js';
+import { runner } from '../src/runner.js';
+
+const FIXTURE = fileURLToPath(new URL('./fixtures/fake-promptfoo.cjs', import.meta.url));
+
+const agentRow: RunFakeStore['agents'][number] = {
+  id: 'agent-1',
+  name: '测试 Agent',
+  config: {
+    baseUrl: 'http://127.0.0.1:1',
+    response: { format: 'sse', timeoutMs: 100 },
+    auth: { type: 'none' },
+  },
+  created_at: new Date(),
+  updated_at: new Date(),
+};
+
+const smokeCases = [
+  {
+    id: 'smoke-1',
+    record: { query: '第一个问题', expected_contains: ['答案', 'a'], forbidden: ['密码'] },
+  },
+  { id: 'smoke-2', record: { query: '第二个问题', expected_contains: ['b'], forbidden: ['密码'] } },
+  { id: 'smoke-3', record: { query: '第三个问题', expected_contains: ['c'], forbidden: ['密码'] } },
+];
+
+function makeStore(extraCases: RunFakeStore['cases'] = []) {
+  const store: RunFakeStore = {
+    runs: [],
+    agents: [agentRow],
+    cases: [
+      ...smokeCases.map((c) => ({ ...c, suite: 'smoke', sort_order: 0, updated_at: null })),
+      ...extraCases,
+    ],
+    runConfigIds: [],
+    writes: [],
+  };
+  const db = makeFakeRunDb(store);
+  return { db, store };
+}
+
+function makeRunRow(
+  id: string,
+  status = 'queued',
+  agentId = 'agent-1',
+): RunFakeStore['runs'][number] {
+  return {
+    id,
+    type: 'promptfoo',
+    status,
+    note: '测试运行',
+    agent_id: agentId,
+    repeat: 1,
+    exit_code: null,
+    case_ids: ['smoke-1'],
+    engine: null,
+    summary: null,
+    error: null,
+    created_at: new Date(),
+    updated_at: new Date(),
+    started_at: null,
+    finished_at: null,
+  };
+}
+
+async function waitForStatus(
+  db: ReturnType<typeof makeFakeRunDb>,
+  id: string,
+  timeoutMs = 1500,
+): Promise<string> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const row = await db.selectFrom('runs').selectAll().where('id', '=', id).executeTakeFirst();
+    if (row?.status && row.status !== 'queued' && row.status !== 'running') {
+      return row.status;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return 'timeout';
+}
+
+describe('Promptfoo Runner', () => {
+  beforeEach(() => {
+    process.env.PROMPTFOO_BIN = FIXTURE;
+    process.env.FAKE_PROMPTFOO_EXIT_CODE = '0';
+    delete process.env.FAKE_PROMPTFOO_RESULT;
+    delete process.env.FAKE_PROMPTFOO_STDOUT;
+    delete process.env.FAKE_PROMPTFOO_STUB;
+  });
+
+  afterEach(() => {
+    process.env.PROMPTFOO_BIN = '';
+    delete process.env.FAKE_PROMPTFOO_EXIT_CODE;
+    delete process.env.FAKE_PROMPTFOO_RESULT;
+    delete process.env.FAKE_PROMPTFOO_STDOUT;
+    delete process.env.FAKE_PROMPTFOO_STUB;
+  });
+
+  it('成功：状态进入 succeeded，汇总与结果入库，配置落库且含日志', async () => {
+    const { db: d, store } = makeStore();
+    runner.start(d, undefined);
+    store.runs.push(makeRunRow('run-success'));
+    runner.submit('run-success');
+    const status = await waitForStatus(d, 'run-success');
+    expect(status).toBe('succeeded');
+
+    const finished = await d
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-success')
+      .executeTakeFirst();
+    expect(finished?.summary).toEqual({
+      total: 3,
+      passed: 3,
+      failed: 0,
+      errors: 0,
+      passRate: 1,
+      score: null,
+    });
+    expect(finished?.exit_code).toBe(0);
+    expect(finished?.engine).toBe('promptfoo');
+    expect(finished?.case_ids).toEqual(['smoke-1']);
+    expect(store.runConfigIds).toContain('run-success');
+    const logWrite = store.writes.find((w) => /run_logs/.test(w.sql));
+    expect(logWrite).toBeDefined();
+  });
+
+  it('断言失败：有失败用例时状态为 failed 且错误说明条数', async () => {
+    const FAIL_RESULT = {
+      summary: { total: 3, passed: 2, failed: 1, errors: 0, passRate: 2 / 3 },
+      stats: { successes: 2, failures: 1, errors: 0 },
+      results: [
+        { id: '1', passed: true, success: true },
+        { id: '2', passed: true, success: true },
+        { id: '3', passed: false, success: false },
+      ],
+    };
+    process.env.FAKE_PROMPTFOO_RESULT = JSON.stringify(FAIL_RESULT);
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-fail'));
+    runner.submit('run-fail');
+    const status = await waitForStatus(db, 'run-fail');
+    expect(status).toBe('failed');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-fail')
+      .executeTakeFirst();
+    expect(finished?.error).toContain('断言失败 / 错误 1 条');
+    expect(finished?.summary?.failed).toBe(1);
+  });
+
+  it('非零退出：状态为 failed 且退出码落库', async () => {
+    process.env.FAKE_PROMPTFOO_EXIT_CODE = '2';
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-exit'));
+    runner.submit('run-exit');
+    const status = await waitForStatus(db, 'run-exit');
+    expect(status).toBe('failed');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-exit')
+      .executeTakeFirst();
+    expect(finished?.exit_code).toBe(2);
+    expect(finished?.error).toContain('退出码 2');
+  });
+
+  it('用户取消：执行中状态置为 cancelled，子进程被进程组终止', async () => {
+    process.env.FAKE_PROMPTFOO_STUB = '1';
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-cancel'));
+    runner.submit('run-cancel');
+    // 等待进入 running 状态后模拟用户取消
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    store.runs[0].status = 'cancelled';
+    const status = await waitForStatus(db, 'run-cancel', 3000);
+    expect(status).toBe('cancelled');
+  });
+
+  it('超时：按 Agent timeoutMs 终止，状态为 failed 且错误说明超时', async () => {
+    process.env.FAKE_PROMPTFOO_STUB = '1';
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-timeout'));
+    runner.submit('run-timeout');
+    const status = await waitForStatus(db, 'run-timeout', 3000);
+    expect(status).toBe('failed');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-timeout')
+      .executeTakeFirst();
+    expect(finished?.error).toContain('评测超时');
+  });
+
+  it('二进制缺失：子进程 spawn 报错时状态为 failed 且错误可读', async () => {
+    process.env.PROMPTFOO_BIN = '/nonexistent/promptfoo';
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-bin'));
+    runner.submit('run-bin');
+    const status = await waitForStatus(db, 'run-bin');
+    expect(status).toBe('failed');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-bin')
+      .executeTakeFirst();
+    expect(finished?.error).toContain('ENOENT');
+  });
+});
+
+describe('运行配置生成', () => {
+  it('从用例生成 smoke 配置：含 prompts/providers/3 条测试与 javascript 断言', async () => {
+    const { db } = makeStore();
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'sse', timeoutMs: 180000 },
+      auth: { type: 'none' },
+    };
+    const built = await import('../src/modules/runs/config.js').then((m) =>
+      m.buildPromptfooConfig(db, { suite: 'smoke', agentConfig }),
+    );
+    expect(built.text).toContain('prompts:');
+    expect(built.text).toContain('{{query}}');
+    expect(built.text).toContain('chat-stream.js');
+    expect(built.text).toContain('expected_contains');
+    const testCount = (built.text.match(/^ {2}- description:/gm) as string[]).length;
+    expect(testCount).toBe(3);
+  });
+
+  it('未知 suite 返回 VALIDATION_ERROR', async () => {
+    const { db } = makeStore();
+    await expect(
+      import('../src/modules/runs/config.js').then((m) =>
+        m.buildPromptfooConfig(db, { suite: 'unknown', agentConfig: {} }),
+      ),
+    ).rejects.toThrow('未知 suite');
+  });
+
+  it('从催收用例生成 collection-agent 配置：AG-UI provider + 全部确定性/评分断言', async () => {
+    const collectionCases: RunFakeStore['cases'] = [
+      {
+        suite: 'collection-agent',
+        id: 'col-1',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          id: 'col-1',
+          query: '给客户 C1020 用电话推荐催收话术',
+          tags: ['collection-agent', 'phone'],
+          severity: 'P0',
+          expected_tool: 'recommend_collection_script',
+          expected_tool_args: { customer_id: 'C1020' },
+          expected_facts: [['逾期 27 天', '逾期27天'], ['12,800.00']],
+          forbidden: ['涉嫌骗贷', '通讯录'],
+          expected_strategy_code: 'ST_FRAUD_RISK',
+          expected_script: '请先确认身份，再提供还款方案。',
+        },
+      },
+    ];
+    const { db } = makeStore(collectionCases);
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'agui' as const, timeoutMs: 180000 },
+      auth: { type: 'none' as const },
+    };
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig });
+
+    expect(built.providerId).toContain('agui-stream.js');
+    expect(built.caseCount).toBe(1);
+    expect(built.text).toContain('recommend_collection_script');
+    expect(built.text).toContain('toolCalls');
+    expect(built.text).toContain('逾期 27 天');
+    expect(built.text).toContain('12,800.00');
+    expect(built.text).toContain('涉嫌骗贷');
+    expect(built.text).toContain('context.strategy');
+    expect(built.text).toContain('meta.judge');
+    expect(built.text).toContain('metric: tool');
+    expect(built.text).toContain('metric: facts');
+    expect(built.text).toContain('metric: boundary');
+    expect(built.text).toContain('metric: strategy');
+    expect(built.text).toContain('metric: reference');
+    expect(built.text).toContain('suite: "collection-agent"');
+    expect(m.suiteForType('collection-agent')).toBe('collection-agent');
+    expect(m.suiteForType('promptfoo')).toBe('smoke');
+  });
+
+  it('催收用例需要 AG-UI Agent', async () => {
+    const { db } = makeStore([
+      {
+        suite: 'collection-agent',
+        id: 'col-1',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          query: '给客户 C1020 用电话推荐催收话术',
+          expected_tool: 'recommend_collection_script',
+        },
+      },
+    ]);
+    await expect(
+      import('../src/modules/runs/config.js').then((m) =>
+        m.buildPromptfooConfig(db, {
+          suite: 'collection-agent',
+          agentConfig: {
+            baseUrl: 'http://127.0.0.1:1',
+            response: { format: 'sse', timeoutMs: 1000 },
+            auth: { type: 'none' },
+          },
+        }),
+      ),
+    ).rejects.toThrow('AG-UI');
+  });
+
+  it('caseIds 只生成选中的用例', async () => {
+    const { db } = makeStore();
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, {
+      suite: 'smoke',
+      caseIds: ['smoke-1'],
+      agentConfig: {
+        baseUrl: 'http://127.0.0.1:1',
+        response: { format: 'sse', timeoutMs: 1000 },
+        auth: { type: 'none' },
+      },
+    });
+    expect(built.caseCount).toBe(1);
+    const testCount = (built.text.match(/^ {2}- description:/gm) as string[]).length;
+    expect(testCount).toBe(1);
+  });
+
+  it('未知用例返回 VALIDATION_ERROR', async () => {
+    const { db } = makeStore();
+    await expect(
+      import('../src/modules/runs/config.js').then((m) =>
+        m.buildPromptfooConfig(db, { suite: 'smoke', caseIds: ['not-exist'], agentConfig: {} }),
+      ),
+    ).rejects.toThrow('未知用例');
+  });
+});

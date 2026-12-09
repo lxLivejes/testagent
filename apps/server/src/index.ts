@@ -1,4 +1,4 @@
-import { migrate } from '@testagent/db';
+import { migrate, runSeeds } from '@testagent/db';
 import { buildApp } from './app.js';
 import { db } from './db.js';
 import { env } from './env.js';
@@ -7,6 +7,11 @@ import { recoverInterrupted, runner } from './runner.js';
 if (env.AUTO_MIGRATE !== 'false') {
   const ran = await migrate(db);
   if (ran.length) console.log(`已应用迁移：${ran.join(', ')}`);
+}
+
+if (env.SEED_DEMO_DATA !== 'false') {
+  const seeded = await runSeeds(db);
+  if (seeded.length) console.log(`已导入示例数据：${seeded.join(', ')}`);
 }
 
 await recoverInterrupted(db);

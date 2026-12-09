@@ -22,6 +22,7 @@ const EnvSchema = z.object({
     .default('postgres://testagent:testagent@127.0.0.1:5434/testagent'),
   API_TOKEN: z.string().optional(),
   AUTO_MIGRATE: z.string().default('true'),
+  SEED_DEMO_DATA: z.string().default('true'),
   WEB_DIST: z.string().optional(),
 });
 

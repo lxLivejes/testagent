@@ -2,6 +2,7 @@ import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
 import { buildApp } from '../src/app';
+import { makeFakeRunDb } from './fixtures/fake-run-db.js';
 
 const TOKEN = 'test-token';
 
@@ -62,5 +63,138 @@ describe('API 契约', () => {
       error: 'INTERNAL_ERROR',
       message: '数据库不可用',
     });
+  });
+});
+
+describe('运行接口契约（fake db）', () => {
+  const TOKEN = 'test-token';
+  let store: import('./fixtures/fake-run-db.js').RunFakeStore;
+  let app: Awaited<ReturnType<typeof buildApp>>;
+
+  beforeAll(async () => {
+    store = {
+      runs: [],
+      agents: [
+        {
+          id: 'agent-1',
+          name: '测试 Agent',
+          config: {
+            baseUrl: 'http://127.0.0.1:1',
+            response: { format: 'sse', timeoutMs: 180000 },
+            auth: { type: 'none' },
+          },
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      ],
+      cases: [
+        {
+          suite: 'smoke',
+          id: 'smoke-1',
+          sort_order: 0,
+          record: { query: 'q', expected_contains: ['a'], forbidden: [] },
+          updated_at: null,
+        },
+        {
+          suite: 'smoke',
+          id: 'smoke-2',
+          sort_order: 1,
+          record: { query: 'q', expected_contains: ['b'], forbidden: [] },
+          updated_at: null,
+        },
+        {
+          suite: 'smoke',
+          id: 'smoke-3',
+          sort_order: 2,
+          record: { query: 'q', expected_contains: ['c'], forbidden: [] },
+          updated_at: null,
+        },
+      ],
+      runConfigIds: [],
+      writes: [],
+    };
+    app = await buildApp({
+      db: makeFakeRunDb(store),
+      logger: false,
+    });
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('发起 Promptfoo 评测未选 Agent 返回 VALIDATION_ERROR', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/runs',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: { type: 'promptfoo', note: '' },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('VALIDATION_ERROR');
+    expect(res.json().message).toContain('agentId');
+  });
+
+  it('发起 Promptfoo 评测（agentId 存在）返回 201', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/runs',
+      headers: { authorization: `Bearer ${TOKEN}` },
+      payload: {
+        type: 'promptfoo',
+        agentId: 'agent-1',
+        note: '测试',
+        repeat: 1,
+        caseIds: ['smoke-1'],
+      },
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().success).toBe(true);
+    expect(res.json().data.id).toBeTruthy();
+  });
+
+  it('运行详情不存在返回 NOT_FOUND', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/runs/not-exist' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error).toBe('NOT_FOUND');
+  });
+
+  it('配置读取不存在运行返回 NOT_FOUND', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/runs/not-exist/config' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error).toBe('NOT_FOUND');
+  });
+
+  it('运行分析：无结果返回 NOT_FOUND', async () => {
+    store.runs.push({
+      id: 'run-no-result',
+      type: 'promptfoo',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: [],
+      engine: 'promptfoo',
+      summary: null,
+      error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      started_at: null,
+      finished_at: null,
+    });
+    const res = await app.inject({ method: 'GET', url: '/api/runs/run-no-result/analysis' });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().message).toContain('暂无结果');
+  });
+
+  it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/meta' });
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.suites).toEqual(['smoke', 'collection-agent']);
+    expect(data.promptfooEnabled).toBe(true);
+    expect(data.types.map((t: { id: string }) => t.id)).toContain('promptfoo');
+    expect(data.types.map((t: { id: string }) => t.id)).toContain('collection-agent');
   });
 });

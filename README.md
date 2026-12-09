@@ -1,6 +1,6 @@
 # testagent
 
-Agent 评测平台的新技术栈实现：**Fastify + PostgreSQL + React**。当前是可运行的第一版骨架，用 Demo 执行器打通「页面 → API → 队列 → PG → 日志/结果」链路，Promptfoo 执行器后续替换。
+Agent 评测平台：**Fastify + PostgreSQL + React**。支持真实评测链路（Promptfoo 子进程执行）与 Demo 回滚执行器：创建运行 → 队列执行 → 记录日志/结果 → 基线对比。
 
 ## 技术栈
 
@@ -29,8 +29,13 @@ packages/
   shared/              Zod schema 与前后端共享类型
   db/                  Kysely 类型、连接、SQL 迁移、迁移 CLI
 Dockerfile             多阶段构建（API + 静态前端）
-docker-compose.yml     app + PostgreSQL 17（宿主 5434 → 容器 5432）
+docker-compose.yml     app + PostgreSQL 17（宿主 35101 → 容器 5432）
 .github/workflows/ci.yml
+eval/                 用例种子：eval/cases/*.yaml → npm run db:seed 写入 cases 表
+providers/             Promptfoo provider（CommonJS，供 Promptfoo 以 file://providers/*.js 加载）
+packages/
+  shared/              Zod schema 与前后端共享类型
+  db/                  Kysely 类型、连接、SQL 迁移、迁移 CLI、种子脚本
 ```
 
 ## 快速开始
@@ -48,13 +53,29 @@ npm run dev                   # 构建 shared/db 后启动 API + Web
 
 - Web：<http://127.0.0.1:5173>
 - API：<http://127.0.0.1:35110>
-- PostgreSQL：`127.0.0.1:5434`，库/用户/密码均为 `testagent`
+- PostgreSQL：`127.0.0.1:35101`，库/用户/密码均为 `testagent`
 
 首次启动自动执行迁移（`AUTO_MIGRATE=false` 可关闭），也可以手动：
 
 ```bash
 npm run db:migrate
+# 写入 smoke suite 用例（幂等，从 eval/cases/smoke.yaml 生成）
+npm run db:seed
 ```
+
+服务启动时还会按文件名顺序执行 `packages/db/seeds/*.sql`，导入示例数据（当前为催收 `collection-agent` 的 4 条用例）。
+`_seeds` 表记录已导入文件，仅首次执行；`SEED_DEMO_DATA=false` 可关闭。seeds 目录随镜像一起发布
+（Dockerfile 已 `COPY packages/db/seeds`），新部署无需手工导入。
+
+### Promptfoo 准备
+
+真实评测走 `promptfoo eval` 子进程（`PROMPTFOO_BIN` 指向 Promptfoo 可执行文件，默认 `promptfoo`；
+本地未装时设为本地安装路径，或 `PROMPTFOO_BASE_ARGS` 补充安装/启动参数）。providers 目录的 CommonJS provider 由 Promptfoo 直接加载，无需额外配置。
+
+AG-UI provider 的 LLM judge 优先直连 OpenAI 兼容接口：配置 `JUDGE_API_BASE_URL`、`JUDGE_API_KEY`、
+`JUDGE_MODEL`（可选 `JUDGE_TIMEOUT_MS`，默认 120s），请求 `POST {base}/chat/completions`，返回
+`score / passed / dimensions / reason`；未配置时回退到外部 `JUDGE_BASE_URL`（或 `COLLECTION_BASE_URL`）
+的 `/api/judge`。密钥只经环境变量注入，不写 YAML/日志。
 
 ### 容器模式
 
@@ -102,12 +123,15 @@ WEB_DIST=apps/web/dist npm start
 GET    /api/health
 GET    /api/meta
 GET    /api/runs?page=&pageSize=&type=&status=
-POST   /api/runs                 { type, note?, repeat?, agentId? }
+POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds? }
+        type=promptfoo / collection-agent 时 agentId 必填（collection-agent 需 AG-UI Agent）
 GET    /api/runs/:id
 POST   /api/runs/:id/cancel
 GET    /api/runs/:id/log?tail=2000
 GET    /api/runs/:id/result
+GET    /api/runs/:id/analysis   维度分 / passK / flaky / 质量分
 DELETE /api/runs/:id
+GET    /api/runs/:id/config     Promptfoo 生成配置（含 prompts/providers/tests，不含密钥）
 
 GET    /api/agents
 POST   /api/agents               { name, config }
@@ -129,8 +153,10 @@ GET    /api/baselines?page=&pageSize=
 - **日志批写**：`RunLogWriter` 满 20 条或 5 秒 flush，flush 串行，结束时 `close()` 写剩余，避免大字段 O(n²) 重写。
 - **鉴权**：除健康检查外的 API 注册在带 `preHandler` 鉴权的 scope 内，新路由自动受保护。
 - **迁移**：按文件名排序执行，`_migrations` 记录 checksum，应用时加 PostgreSQL advisory lock，多实例同时启动也安全。
-- **Demo 执行器**：`RUN_TYPES` 里只有 `demo`，会写占位结果并完成运行，用于验证链路，不代表真实评测。
-- **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络。
+- **Promptfoo 真实评测**：`type=promptfoo`（冒烟）与 `type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。smoke 断言为 contains/forbidden/非空；collection-agent 断言为 tool/facts/boundary/strategy/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`。
+- **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。
+- **Demo 执行器**：`type=demo`（回滚/排障），保留占位执行器，不代表真实评测。
+- **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络、Promptfoo 运行器状态机与运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 
 ## 下一步
 

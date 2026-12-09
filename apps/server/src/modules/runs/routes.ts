@@ -5,17 +5,22 @@ import { CreateRunInputSchema } from '@testagent/shared';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { validation } from '../../errors.js';
 import { ok } from '../../http.js';
-import { RUN_TYPES, runner } from '../../runner.js';
+import { runner } from '../../runner.js';
 import {
   cancelRun,
   createRun,
   deleteRun,
   getRun,
+  getRunAnalysis,
+  getRunConfig,
   getRunLog,
   getRunResult,
   listRuns,
   toRun,
+  type RunCreateInput,
 } from './service.js';
+import { buildPromptfooConfig, suiteForType } from './config.js';
+import { getAgent } from '../agents/service.js';
 
 const ListQuerySchema = PaginationQuerySchema.extend({
   type: z.string().min(1).optional(),
@@ -33,11 +38,36 @@ export function registerRunRoutes(app: FastifyInstance): void {
 
   app.post('/api/runs', async (request, reply) => {
     const input = CreateRunInputSchema.parse(request.body);
-    if (!RUN_TYPES.some((type) => type.id === input.type)) {
-      throw validation(`未知的评测类型：${input.type}`);
+    const suite = suiteForType(input.type);
+    if (input.type !== 'demo' && !suite) {
+      throw validation(`未知评测类型：${input.type}`);
+    }
+    // Promptfoo 评测必须选择 Agent；demo（回滚/排障）保留 Agent 可选
+    if (suite && !input.agentId) {
+      throw validation(`agentId 必填：评测类型 ${input.type} 需要选择 Agent`);
     }
 
-    const row = await createRun(app.db, randomUUID(), input);
+    const runInput: RunCreateInput = {
+      type: input.type,
+      note: input.note,
+      agentId: input.agentId,
+      caseIds: input.caseIds,
+      repeat: input.repeat,
+    };
+    const row = await createRun(app.db, randomUUID(), runInput);
+    if (suite) {
+      // 提前生成配置校验用例/Agent 有效性；失败会在执行阶段再次落库失败状态
+      const agent = await getAgent(app.db, input.agentId as string);
+      try {
+        await buildPromptfooConfig(app.db, {
+          suite,
+          caseIds: input.caseIds,
+          agentConfig: (agent.config ?? {}) as never,
+        });
+      } catch {
+        // 不重复抛错，交由 runner 落失败状态
+      }
+    }
     runner.submit(row.id);
     return reply.code(201).send(ok(toRun(row)));
   });
@@ -59,9 +89,20 @@ export function registerRunRoutes(app: FastifyInstance): void {
     return reply.type('text/plain; charset=utf-8').send(text);
   });
 
+  app.get('/api/runs/:id/config', async (request, reply) => {
+    const { id } = ParamsSchema.parse(request.params);
+    const text = await getRunConfig(app.db, id);
+    return reply.type('text/plain; charset=utf-8').send(text);
+  });
+
   app.get('/api/runs/:id/result', async (request) => {
     const { id } = ParamsSchema.parse(request.params);
     return ok(await getRunResult(app.db, id));
+  });
+
+  app.get('/api/runs/:id/analysis', async (request) => {
+    const { id } = ParamsSchema.parse(request.params);
+    return ok(await getRunAnalysis(app.db, id));
   });
 
   app.delete('/api/runs/:id', async (request) => {

@@ -1,13 +1,25 @@
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import type { Kysely } from 'kysely';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '@testagent/db';
 import type { RunTypeInfo } from '@testagent/shared';
+import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
+import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
+import { summarizePromptfooResult, type ResultSummary } from './modules/runs/result.js';
+import type { RunRow } from './modules/runs/service.js';
 
-/** 可跑的评测类型。Demo 执行器用于打通链路，Promptfoo 执行器后续接入 */
+/** 可跑的评测类型。kind=promptfoo 的 id 由 config.ts 的 suiteForType 映射到 suite。 */
 export const RUN_TYPES: RunTypeInfo[] = [
-  { id: 'demo', label: 'Demo 评测（占位执行器）', kind: 'demo' },
+  { id: 'promptfoo', label: '冒烟评测（Promptfoo）', kind: 'promptfoo' },
+  { id: 'collection-agent', label: '催收话术评测（Promptfoo）', kind: 'promptfoo' },
+  { id: 'demo', label: 'Demo 评测（占位执行器，用于排障与回滚）', kind: 'demo' },
 ];
+
+type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -62,55 +74,18 @@ class Runner {
         .updateTable('runs')
         .set({ status: 'running', started_at: new Date(), updated_at: new Date() })
         .where('id', '=', id)
+        .where('status', '=', 'queued')
         .execute();
       writer.append(`[${new Date().toISOString()}] run ${id} (${run.type}) started\n`);
 
-      if (run.type !== 'demo') {
-        throw new Error(`评测类型 ${run.type} 的执行器尚未接入`);
-      }
-
-      await sleep(300);
-      writer.append('demo: 准备评测配置\n');
-      if (await this.isCancelled(id, writer)) return;
-
-      await sleep(300);
-      writer.append('demo: 执行占位用例 1/1\n');
-      if (await this.isCancelled(id, writer)) return;
-
-      const finishedAt = new Date();
-      const summary = { total: 1, passed: 1, score: 100 };
-      const result = {
-        kind: 'demo',
-        runId: id,
-        generatedAt: finishedAt.toISOString(),
-        results: [{ caseId: 'demo-1', score: 100, note: '占位结果，接入 Promptfoo 后替换' }],
-      };
-
-      const succeeded = await db.transaction().execute(async (trx) => {
-        const updated = await trx
-          .updateTable('runs')
-          .set({
-            status: 'succeeded',
-            finished_at: finishedAt,
-            updated_at: finishedAt,
-            summary,
-          })
-          .where('id', '=', id)
-          .where('status', '=', 'running')
-          .returning('id')
-          .executeTakeFirst();
-        if (!updated) return false;
-
-        await trx
-          .insertInto('run_results')
-          .values({ run_id: id, result, created_at: finishedAt })
-          .onConflict((oc) => oc.column('run_id').doUpdateSet({ result, created_at: finishedAt }))
-          .execute();
-        return true;
-      });
-
-      if (succeeded) {
-        writer.append(`demo: 完成，score=${summary.score}\n`);
+      const suite = suiteForType(run.type);
+      if (run.type === 'demo') {
+        // Demo 执行器保留：链路排障与回滚用，不代表真实评测
+        await this.runDemo(id, writer);
+      } else if (suite) {
+        await this.runPromptfoo(id, run, suite, writer);
+      } else {
+        throw new Error(`未知评测类型：${run.type}`);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -131,16 +106,298 @@ class Runner {
     }
   }
 
-  private async isCancelled(id: string, writer: RunLogWriter): Promise<boolean> {
+  private async runDemo(id: string, writer: RunLogWriter): Promise<void> {
+    const db = this.db!;
+    const finishedAt = new Date();
+    const summary = { total: 1, passed: 1, score: 100 };
+    const result = {
+      kind: 'demo',
+      runId: id,
+      generatedAt: finishedAt.toISOString(),
+      results: [{ caseId: 'demo-1', score: 100, note: '占位结果，接入 Promptfoo 后替换' }],
+    };
+
+    const succeeded = await db.transaction().execute(async (trx) => {
+      const updated = await trx
+        .updateTable('runs')
+        .set({
+          status: 'succeeded',
+          finished_at: finishedAt,
+          updated_at: finishedAt,
+          summary,
+        })
+        .where('id', '=', id)
+        .where('status', '=', 'running')
+        .returning('id')
+        .executeTakeFirst();
+      if (!updated) return false;
+
+      await trx
+        .insertInto('run_results')
+        .values({ run_id: id, result, created_at: finishedAt })
+        .onConflict((oc) => oc.column('run_id').doUpdateSet({ result, created_at: finishedAt }))
+        .execute();
+      return true;
+    });
+
+    if (succeeded) writer.append(`demo: 完成，score=${summary.score}\n`);
+  }
+
+  private async runPromptfoo(
+    id: string,
+    run: RunRow,
+    suite: string,
+    writer: RunLogWriter,
+  ): Promise<void> {
+    const db = this.db!;
+    // Agent 配置含密钥，只用于构建子进程环境；不写日志、不落配置
+    const agent = await db
+      .selectFrom('agents')
+      .selectAll()
+      .where('id', '=', run.agent_id)
+      .executeTakeFirst();
+    if (!agent) throw new Error(`Agent 不存在：${run.agent_id}`);
+    const agentConfig = (agent.config ?? {}) as AgentConfig | undefined;
+
+    const { text, providerLabel, selectedCaseIds, timeoutMs } = await buildPromptfooConfig(db, {
+      suite,
+      caseIds: run.case_ids as string[] | undefined,
+      agentConfig,
+    });
+    storeRunConfig(db, id, text);
+
+    const configPath = path.join(os.tmpdir(), `promptfoo-${id}.yaml`);
+    const resultPath = path.join(os.tmpdir(), `promptfoo-${id}-result.json`);
+    try {
+      await fs.writeFile(configPath, text, 'utf8');
+      writer.append(
+        `promptfoo: 配置已生成（provider=${providerLabel}, cases=${selectedCaseIds.length}, timeoutMs=${timeoutMs}）\n`,
+      );
+
+      const bin = process.env.PROMPTFOO_BIN ?? 'promptfoo';
+      const explicitBaseArgs = process.env.PROMPTFOO_BASE_ARGS;
+      const baseArgs =
+        explicitBaseArgs !== undefined
+          ? explicitBaseArgs
+              .split(',')
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : bin === 'npx'
+            ? ['--yes', 'promptfoo@latest']
+            : [];
+
+      const args = [
+        ...baseArgs,
+        'eval',
+        '-c',
+        configPath,
+        '--output',
+        resultPath,
+        '--no-progress-bar',
+        '--max-concurrency',
+        '1',
+      ];
+      if (run.repeat > 1) args.push('--repeat', String(run.repeat));
+
+      const child = spawn(bin, args, {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          FORCE_COLOR: '0',
+          NO_COLOR: '1',
+          PROMPTFOO_DISABLE_TELEMETRY: '1',
+          EVAL_AGENT_CONFIG: JSON.stringify(agentConfig),
+        },
+        detached: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      // 监听要在任何 await 之前挂上：子进程可能很快退出，错过 close 会永远卡在 running
+      let outcome: OutcomeRecord = { code: null, signal: null, error: null };
+      let polling = true;
+      let settled = false;
+      const settleOutcome = (record: OutcomeRecord): void => {
+        if (settled) return;
+        settled = true;
+        outcome = record;
+        void pollStatus();
+      };
+      child.on('error', (err) => {
+        if (settled) return;
+        settleOutcome({ code: null, signal: null, error: err });
+      });
+      child.on('close', (code, signal) => {
+        if (settled) return;
+        settleOutcome({ code, signal, error: null });
+      });
+
+      async function pollStatus(): Promise<void> {
+        if (!polling) return;
+        await sleep(500);
+        const cur = await db
+          .selectFrom('runs')
+          .select('status')
+          .where('id', '=', id)
+          .executeTakeFirst();
+        // 用户取消直接置为 cancelled：停止执行并杀掉子进程组，避免孤儿进程
+        if (cur?.status === 'cancelled') {
+          killProcessGroup(child, 5000);
+        }
+        polling = false;
+      }
+
+      const cancelled = false;
+      let timedOut = false;
+      const cancelTimer = setTimeout(() => {
+        // 评测超时按超时失败处理，不置 cancelled（用户取消才是 cancelled 语义）
+        timedOut = true;
+        killProcessGroup(child, 5000);
+      }, timeoutMs);
+      cancelTimer.unref?.();
+
+      child.stdout.on('data', (chunk) => writer.append(chunk.toString()));
+      child.stderr.on('data', (chunk) => writer.append(chunk.toString()));
+
+      // 子进程结束后以数据库状态为准：用户可能在执行中取消运行
+      const currentStatus = await db
+        .selectFrom('runs')
+        .select('status')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      const userCancelled = currentStatus?.status === 'cancelled';
+      // 等待子进程以 error / close 结束，避免错误事件（如 spawn 失败）早于状态判定丢失
+      await new Promise<void>((resolve) => {
+        child.once('error', () => resolve());
+        child.once('close', () => resolve());
+      });
+
+      const outcomeCode = outcome.code;
+      const outcomeError = outcome.error;
+      const outcomeSignal = outcome.signal;
+
+      const succeeded = true;
+      let payload: unknown | null = null;
+      let hasResult = false;
+      let summary: ResultSummary = {
+        total: null,
+        passed: null,
+        failed: null,
+        errors: null,
+        passRate: null,
+      };
+      let failedCount = 0;
+
+      let status = 'succeeded' as RunRow['status'];
+      let errorMessage: string | null = null;
+      if (userCancelled || cancelled) {
+        status = 'cancelled';
+        errorMessage = '已取消';
+      } else if (timedOut) {
+        status = 'failed';
+        errorMessage = `评测超时（timeoutMs=${timeoutMs}）`;
+      } else if (outcomeCode !== 0 || outcomeError) {
+        status = 'failed';
+        errorMessage =
+          outcomeError?.message ?? `Promptfoo 退出码 ${outcomeCode ?? '未知'}（${outcomeSignal}）`;
+      } else {
+        const json = await safeReadJson(resultPath);
+        payload = outcomeError ? null : json;
+        hasResult = payload !== null;
+        summary = summarizePromptfooResult(payload);
+        failedCount = (summary.failed ?? 0) + (summary.errors ?? 0);
+        if (hasResult && failedCount > 0) {
+          status = 'failed';
+          errorMessage = `断言失败 / 错误 ${failedCount} 条`;
+        } else {
+          errorMessage = null;
+        }
+      }
+
+      await db.transaction().execute(async (trx) => {
+        const updated = await trx
+          .updateTable('runs')
+          .set({
+            status,
+            finished_at: new Date(),
+            updated_at: new Date(),
+            exit_code: outcomeCode,
+            engine: 'promptfoo',
+            case_ids: selectedCaseIds,
+            error: errorMessage,
+            summary: {
+              total: summary.total,
+              passed: summary.passed,
+              failed: summary.failed,
+              errors: summary.errors,
+              passRate: summary.passRate,
+              score: null,
+            },
+          })
+          .where('id', '=', id)
+          .where('status', '=', 'running')
+          .returning('id')
+          .executeTakeFirst();
+        if (!updated) return false;
+
+        const finalResult = payload ?? {
+          kind: 'promptfoo',
+          runId: id,
+          generatedAt: new Date().toISOString(),
+          summary,
+        };
+        await trx
+          .insertInto('run_results')
+          .values({ run_id: id, result: finalResult, created_at: new Date() })
+          .onConflict((oc) =>
+            oc.column('run_id').doUpdateSet({ result: finalResult, created_at: new Date() }),
+          )
+          .execute();
+        return true;
+      });
+
+      if (succeeded) {
+        writer.append(`promptfoo: 完成，status=${status}, code=${outcome.code}\n`);
+      }
+    } finally {
+      await fs.rm(configPath, { force: true }).catch(() => {});
+    }
+  }
+
+  private async isCancelled(id: string): Promise<boolean> {
     const row = await this.db!.selectFrom('runs')
       .select('status')
       .where('id', '=', id)
       .executeTakeFirst();
-    if (row?.status === 'cancelled') {
-      writer.append('cancelled by user\n');
-      return true;
+    return row?.status === 'cancelled';
+  }
+}
+
+/** 进程组终止：先 SIGTERM，5 秒后 SIGKILL，确保取消不残留孤儿进程 */
+function killProcessGroup(child: ReturnType<typeof spawn>, timeoutMs: number): void {
+  const pid = child?.pid;
+  if (!pid) return;
+  const kill = (signal: string): void => {
+    try {
+      process.kill(-pid, signal as 'SIGTERM' | 'SIGKILL');
+    } catch {
+      try {
+        child.kill(signal as 'SIGTERM' | 'SIGKILL');
+      } catch {
+        // 已退出
+      }
     }
-    return false;
+  };
+  kill('SIGTERM');
+  const timer = setTimeout(() => kill('SIGKILL'), timeoutMs);
+  timer.unref?.();
+}
+
+async function safeReadJson(filePath: string): Promise<unknown | null> {
+  try {
+    const text = await fs.readFile(filePath, 'utf8');
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
 }
 

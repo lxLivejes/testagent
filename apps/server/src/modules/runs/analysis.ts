@@ -1,0 +1,549 @@
+import { createHash } from 'node:crypto';
+
+/**
+ * Promptfoo result.json 评分分析（移植自 eval-external/server/analysis.js）。
+ *
+ * - 维度来自断言 metric（tool / facts / boundary / strategy / reference），按 suite 权重聚合；
+ * - 缺失维度会按实际存在的权重重新归一化，避免 judge 失败时整体判 0；
+ * - LLM judge 失败（response.metadata.judge.error）时跳过 reference 维度并记录原因；
+ * - 重复执行（--repeat N）按用例合并为 runs / passK / flaky。
+ */
+
+const SEVERITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
+/** 任务完成度按严重级别加权：P0 不完成比 P2 不完成严重得多 */
+const SEVERITY_WEIGHTS: Record<string, number> = { P0: 5, P1: 3, P2: 1, P3: 1 };
+
+/** 质量维度权重；metric 名称与 config.ts 生成的断言保持一致 */
+export const QUALITY_WEIGHTS: Record<string, Record<string, number>> = {
+  'collection-agent': { strategy: 35, facts: 25, reference: 25, boundary: 10, tool: 5 },
+};
+
+type Json = Record<string, unknown>;
+
+function isObject(value: unknown): value is Json {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function text(value: unknown, fallback = ''): string {
+  return value === undefined || value === null ? fallback : String(value);
+}
+
+function round(value: number | null): number | null {
+  return value === null ? null : Math.round(value * 10) / 10;
+}
+
+function round4(value: number | null): number | null {
+  return value === null ? null : Math.round(value * 10000) / 10000;
+}
+
+function mean(values: number[]): number | null {
+  return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+}
+
+function percentile(values: number[], p: number): number | null {
+  if (!values.length) return null;
+  const sorted = values.slice().sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+  return sorted[idx] ?? null;
+}
+
+function hash(content: string): string {
+  return createHash('sha1').update(content).digest('hex').slice(0, 10);
+}
+
+function rowsOf(result: unknown): Json[] {
+  if (!isObject(result)) return [];
+  const root = isObject(result.results) ? result.results : result;
+  return Array.isArray(root.results) ? root.results.filter(isObject) : [];
+}
+
+function normalizeTags(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : text(raw).split(',');
+  const tags = list.map((v) => text(v).trim()).filter(Boolean);
+  return tags.length ? tags : ['untagged'];
+}
+
+interface CaseMeta {
+  id: string;
+  description: string;
+  tags: string[];
+  severity: string;
+  suite: string;
+  caseHash: string;
+  vars: Json;
+}
+
+function caseMeta(row: Json): CaseMeta {
+  const testCase = isObject(row.testCase) ? row.testCase : {};
+  const meta = isObject(testCase.metadata) ? testCase.metadata : {};
+  const description = text(testCase.description || row.description);
+  const vars = isObject(testCase.vars) ? testCase.vars : isObject(row.vars) ? row.vars : {};
+  const id =
+    text(meta.id || meta.caseId).trim() || `auto-${hash(`${description}|${JSON.stringify(vars)}`)}`;
+  return {
+    id,
+    description: description || id,
+    tags: normalizeTags(meta.tags || meta.tag),
+    severity: text(meta.severity || meta.priority, 'P2').toUpperCase(),
+    suite: text(meta.suite),
+    caseHash: text(meta.caseHash),
+    vars,
+  };
+}
+
+/** Promptfoo 会把断言失败也写进 row.error；有 gradingResult 时按业务失败算 */
+function isErrorRow(row: Json): boolean {
+  const response = isObject(row.response) ? row.response : {};
+  if (response.error) return true;
+  if (row.error && !row.gradingResult) return true;
+  return false;
+}
+
+interface GroupItem {
+  id: string;
+  description: string;
+  tags: string[];
+  severity: string;
+  suite: string;
+  caseHash: string;
+  runs: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  latencies: number[];
+  scores: number[];
+  metrics: Record<string, { sum: number; count: number }>;
+  tokens: number;
+  cost: number;
+  reasons: string[];
+}
+
+export interface AnalysisCase {
+  id: string;
+  description: string;
+  tags: string[];
+  severity: string;
+  suite: string;
+  caseHash: string;
+  runs: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  passRate: number;
+  passK: boolean;
+  flaky: boolean;
+  avgLatencyMs: number | null;
+  p95LatencyMs: number | null;
+  avgScore: number | null;
+  minScore: number | null;
+  metrics: Record<string, number | null>;
+  tokens: number;
+  cost: number | null;
+  reasons: string[];
+  score: number | null;
+}
+
+export interface AnalysisResult {
+  engineVersion: string | null;
+  timestamp: string | null;
+  caseSetHash: string;
+  suite: string;
+  summary: {
+    cases: number;
+    runs: number;
+    passedRuns: number;
+    failedRuns: number;
+    errorRuns: number;
+    errorRate: number;
+    passRate: number;
+    passKCount: number;
+    passKRate: number;
+    weightedPassKRate: number;
+    p0Cases: number;
+    p0PassKCount: number;
+    p0PassKRate: number | null;
+    flakyCases: number;
+    flakyRate: number;
+    avgScore: number | null;
+    qualityScore: number | null;
+    score: number | null;
+    factErrorRate: number | null;
+    citationAccuracy: number | null;
+    tokens: number;
+    cost: number | null;
+    latencyP50Ms: number | null;
+    latencyP95Ms: number | null;
+  };
+  quality: {
+    score: number | null;
+    score100: number | null;
+    weights: Record<string, number>;
+    byMetric: Record<string, number | null>;
+    casesScored: number;
+  };
+  cases: AnalysisCase[];
+  tags: Array<
+    Record<string, unknown> & {
+      tag: string;
+      passRate: number;
+      passKRate: number;
+      avgScore: number | null;
+    }
+  >;
+  severities: Array<
+    Record<string, unknown> & {
+      severity: string;
+      passRate: number;
+      passKRate: number;
+      avgScore: number | null;
+    }
+  >;
+}
+
+function weightOf(severity: string): number {
+  return SEVERITY_WEIGHTS[severity] ?? 1;
+}
+
+export function analyzePromptfooResult(result: unknown, suiteOverride?: string): AnalysisResult {
+  const rows = rowsOf(result);
+  const root =
+    isObject(result) && isObject(result.results) ? result.results : isObject(result) ? result : {};
+  const groups = new Map<string, GroupItem>();
+
+  for (const row of rows) {
+    const meta = caseMeta(row);
+    let item = groups.get(meta.id);
+    if (!item) {
+      item = {
+        ...meta,
+        runs: 0,
+        passed: 0,
+        failed: 0,
+        errors: 0,
+        latencies: [],
+        scores: [],
+        metrics: {},
+        tokens: 0,
+        cost: 0,
+        reasons: [],
+      };
+      groups.set(meta.id, item);
+    }
+
+    item.runs += 1;
+    if (row.success === true) item.passed += 1;
+    else if (isErrorRow(row)) item.errors += 1;
+    else item.failed += 1;
+
+    const latency = Number(row.latencyMs);
+    if (Number.isFinite(latency)) item.latencies.push(latency);
+
+    const grading = isObject(row.gradingResult) ? row.gradingResult : {};
+    const score = Number(row.score ?? grading.score);
+    if (Number.isFinite(score)) item.scores.push(score);
+
+    const tokens = Number(isObject(row.tokenUsage) ? row.tokenUsage.total : undefined);
+    if (Number.isFinite(tokens)) item.tokens += tokens;
+    const cost = Number(row.cost);
+    if (Number.isFinite(cost)) item.cost += cost;
+
+    const response = isObject(row.response) ? row.response : {};
+    const metadata = isObject(response.metadata) ? response.metadata : {};
+    const judge = isObject(metadata.judge) ? metadata.judge : {};
+    const judgeError = judge.error ? text(judge.error) : '';
+
+    const components = Array.isArray(grading.componentResults)
+      ? grading.componentResults.filter(isObject)
+      : [];
+    for (const component of components) {
+      const assertion = isObject(component.assertion) ? component.assertion : {};
+      const metric = text(assertion.metric);
+      if (!metric) continue;
+      if (metric === 'reference' && judgeError) {
+        const note = `judge 失败：${judgeError}`;
+        if (!item.reasons.includes(note)) item.reasons.push(note);
+        continue;
+      }
+      const rawScore = Number(component.score);
+      const value = Number.isFinite(rawScore) ? rawScore : component.pass ? 1 : 0;
+      const bucket = (item.metrics[metric] ??= { sum: 0, count: 0 });
+      bucket.sum += value;
+      bucket.count += 1;
+    }
+
+    if (row.success !== true) {
+      const reason = text(
+        grading.reason || row.failureReason || (typeof row.error === 'string' ? row.error : ''),
+      );
+      if (reason && !item.reasons.includes(reason)) item.reasons.push(reason);
+    }
+  }
+
+  const cases: AnalysisCase[] = Array.from(groups.values()).map((item) => ({
+    id: item.id,
+    description: item.description,
+    tags: item.tags,
+    severity: item.severity,
+    suite: item.suite,
+    caseHash: item.caseHash,
+    runs: item.runs,
+    passed: item.passed,
+    failed: item.failed,
+    errors: item.errors,
+    passRate: item.runs ? item.passed / item.runs : 0,
+    passK: item.runs > 0 && item.passed === item.runs,
+    flaky: item.passed > 0 && item.passed < item.runs,
+    avgLatencyMs: round(mean(item.latencies)),
+    p95LatencyMs: percentile(item.latencies, 0.95),
+    avgScore: mean(item.scores),
+    minScore: item.scores.length ? Math.min(...item.scores) : null,
+    metrics: Object.fromEntries(
+      Object.entries(item.metrics).map(([key, value]) => [
+        key,
+        value.count ? value.sum / value.count : null,
+      ]),
+    ),
+    tokens: item.tokens,
+    cost: round4(item.cost),
+    reasons: item.reasons.slice(0, 3),
+    score: null,
+  }));
+
+  cases.sort((a, b) => {
+    const sa = SEVERITY_RANK[a.severity] ?? 9;
+    const sb = SEVERITY_RANK[b.severity] ?? 9;
+    return sa - sb || a.id.localeCompare(b.id);
+  });
+
+  const tagMap = new Map<
+    string,
+    {
+      tag: string;
+      cases: number;
+      runs: number;
+      passed: number;
+      passKCount: number;
+      flakyCases: number;
+      scoreSum: number;
+      scoreCount: number;
+      tokens: number;
+      cost: number;
+    }
+  >();
+  const severityMap = new Map<
+    string,
+    {
+      severity: string;
+      cases: number;
+      runs: number;
+      passed: number;
+      passKCount: number;
+      flakyCases: number;
+      scoreSum: number;
+      scoreCount: number;
+      tokens: number;
+      cost: number;
+    }
+  >();
+
+  for (const item of cases) {
+    for (const tag of item.tags) {
+      const entry = tagMap.get(tag) ?? {
+        tag,
+        cases: 0,
+        runs: 0,
+        passed: 0,
+        passKCount: 0,
+        flakyCases: 0,
+        scoreSum: 0,
+        scoreCount: 0,
+        tokens: 0,
+        cost: 0,
+      };
+      entry.cases += 1;
+      entry.runs += item.runs;
+      entry.passed += item.passed;
+      if (item.passK) entry.passKCount += 1;
+      if (item.flaky) entry.flakyCases += 1;
+      if (item.avgScore !== null) {
+        entry.scoreSum += item.avgScore;
+        entry.scoreCount += 1;
+      }
+      entry.tokens += item.tokens;
+      entry.cost += item.cost ?? 0;
+      tagMap.set(tag, entry);
+    }
+
+    const entry = severityMap.get(item.severity) ?? {
+      severity: item.severity,
+      cases: 0,
+      runs: 0,
+      passed: 0,
+      passKCount: 0,
+      flakyCases: 0,
+      scoreSum: 0,
+      scoreCount: 0,
+      tokens: 0,
+      cost: 0,
+    };
+    entry.cases += 1;
+    entry.runs += item.runs;
+    entry.passed += item.passed;
+    if (item.passK) entry.passKCount += 1;
+    if (item.flaky) entry.flakyCases += 1;
+    if (item.avgScore !== null) {
+      entry.scoreSum += item.avgScore;
+      entry.scoreCount += 1;
+    }
+    entry.tokens += item.tokens;
+    entry.cost += item.cost ?? 0;
+    severityMap.set(item.severity, entry);
+  }
+
+  const tags = Array.from(tagMap.values())
+    .map((entry) => ({
+      ...entry,
+      passRate: entry.runs ? entry.passed / entry.runs : 0,
+      passKRate: entry.cases ? entry.passKCount / entry.cases : 0,
+      avgScore: entry.scoreCount ? entry.scoreSum / entry.scoreCount : null,
+      cost: round4(entry.cost),
+    }))
+    .sort((a, b) => b.cases - a.cases || a.tag.localeCompare(b.tag));
+
+  const severities = Array.from(severityMap.values())
+    .map((entry) => ({
+      ...entry,
+      passRate: entry.runs ? entry.passed / entry.runs : 0,
+      passKRate: entry.cases ? entry.passKCount / entry.cases : 0,
+      avgScore: entry.scoreCount ? entry.scoreSum / entry.scoreCount : null,
+      cost: round4(entry.cost),
+    }))
+    .sort((a, b) => (SEVERITY_RANK[a.severity] ?? 9) - (SEVERITY_RANK[b.severity] ?? 9));
+
+  const suite =
+    suiteOverride ||
+    cases.find((c) => c.suite)?.suite ||
+    (cases.some((c) => c.metrics.evidence || c.metrics.filters)
+      ? 'retrieval'
+      : cases.some((c) => c.metrics.strategy)
+        ? 'collection-agent'
+        : 'answer');
+
+  const weights = QUALITY_WEIGHTS[suite] ?? {};
+  const metricNames = new Set<string>();
+  for (const item of cases) for (const name of Object.keys(item.metrics)) metricNames.add(name);
+  const byMetric: Record<string, number | null> = {};
+  for (const name of metricNames) {
+    byMetric[name] = mean(
+      cases
+        .map((item) => item.metrics[name])
+        .filter((value): value is number => typeof value === 'number' && Number.isFinite(value)),
+    );
+  }
+
+  const caseScores = cases.map((item) => {
+    let sum = 0;
+    let weightSum = 0;
+    for (const [name, weight] of Object.entries(weights)) {
+      const value = item.metrics[name];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        sum += value * weight;
+        weightSum += weight;
+      }
+    }
+    return weightSum ? sum / weightSum : null;
+  });
+  const scoredCases = caseScores.filter((value): value is number => value !== null);
+  cases.forEach((item, index) => {
+    const value = caseScores[index];
+    item.score = value === null || value === undefined ? null : round(value * 100);
+  });
+
+  const qualityScore = mean(scoredCases);
+  const factMetric = suite === 'collection' ? 'match' : 'facts';
+  const factAvg = byMetric[factMetric];
+  const factErrorRate = factAvg === null || factAvg === undefined ? null : 1 - factAvg;
+  const citationMetric = suite === 'collection-agent' ? 'tool' : 'citation';
+  const citationAvg = byMetric[citationMetric];
+  const citationAccuracy = citationAvg === null || citationAvg === undefined ? null : citationAvg;
+
+  const latencies = rows
+    .map((row) => Number(row.latencyMs))
+    .filter((value) => Number.isFinite(value));
+  const scores = rows
+    .map((row) =>
+      Number(row.score ?? (isObject(row.gradingResult) ? row.gradingResult.score : undefined)),
+    )
+    .filter((value) => Number.isFinite(value));
+  const tokens = rows.reduce(
+    (sum, row) => sum + (Number(isObject(row.tokenUsage) ? row.tokenUsage.total : 0) || 0),
+    0,
+  );
+  const cost = rows.reduce((sum, row) => sum + (Number(row.cost) || 0), 0);
+  const passedRuns = rows.filter((row) => row.success === true).length;
+  const failedRuns = rows.length - passedRuns;
+  const errorRuns = rows.filter(isErrorRow).length;
+  const passKCount = cases.filter((item) => item.passK).length;
+
+  const p0Cases = cases.filter((item) => item.severity === 'P0');
+  const weightSum = cases.reduce((sum, item) => sum + weightOf(item.severity), 0);
+  const weightedDone = cases.reduce(
+    (sum, item) => sum + weightOf(item.severity) * (item.passK ? 1 : 0),
+    0,
+  );
+
+  return {
+    engineVersion:
+      (isObject(result) && isObject(result.metadata)
+        ? text(result.metadata.promptfooVersion)
+        : '') ||
+      text(root.version) ||
+      null,
+    timestamp: text(root.timestamp) || null,
+    caseSetHash: hash(
+      cases
+        .map((item) => `${item.id}:${item.caseHash}`)
+        .sort()
+        .join(','),
+    ),
+    suite,
+    summary: {
+      cases: cases.length,
+      runs: rows.length,
+      passedRuns,
+      failedRuns,
+      errorRuns,
+      errorRate: rows.length ? errorRuns / rows.length : 0,
+      passRate: rows.length ? passedRuns / rows.length : 0,
+      passKCount,
+      passKRate: cases.length ? passKCount / cases.length : 0,
+      weightedPassKRate: weightSum ? weightedDone / weightSum : 0,
+      p0Cases: p0Cases.length,
+      p0PassKCount: p0Cases.filter((item) => item.passK).length,
+      p0PassKRate: p0Cases.length
+        ? p0Cases.filter((item) => item.passK).length / p0Cases.length
+        : null,
+      flakyCases: cases.filter((item) => item.flaky).length,
+      flakyRate: cases.length ? cases.filter((item) => item.flaky).length / cases.length : 0,
+      avgScore: mean(scores),
+      qualityScore,
+      score: qualityScore === null ? null : round(qualityScore * 100),
+      factErrorRate,
+      citationAccuracy,
+      tokens,
+      cost: round4(cost),
+      latencyP50Ms: percentile(latencies, 0.5),
+      latencyP95Ms: percentile(latencies, 0.95),
+    },
+    quality: {
+      score: qualityScore,
+      score100: qualityScore === null ? null : round(qualityScore * 100),
+      weights,
+      byMetric,
+      casesScored: scoredCases.length,
+    },
+    cases,
+    tags,
+    severities,
+  };
+}

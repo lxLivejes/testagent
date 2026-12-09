@@ -18,6 +18,18 @@ export default tseslint.config(
     },
   },
   {
+    files: ['providers/**/*.js', 'apps/server/test/fixtures/**/*.cjs', 'packages/db/seed.js'],
+    languageOptions: {
+      sourceType: 'commonjs',
+      globals: { ...globals.node },
+    },
+    rules: {
+      // 这些文件是 Promptfoo / 评测链路以 CommonJS（file://providers/*.js）或 Node 脚本方式加载的，
+      // require 与 CommonJS 全局是合法写法，不按 TS 校验 require 导入
+      '@typescript-eslint/no-require-imports': 'off',
+    },
+  },
+  {
     files: ['apps/web/**/*.{ts,tsx}'],
     languageOptions: {
       globals: { ...globals.browser },

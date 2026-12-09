@@ -1,0 +1,129 @@
+import { describe, expect, it } from 'vitest';
+import { analyzePromptfooResult } from '../src/modules/runs/analysis.js';
+
+interface RowOptions {
+  id: string;
+  success?: boolean;
+  metrics?: Record<string, number>;
+  judgeError?: string;
+  severity?: string;
+  failureReason?: string;
+}
+
+function makeRow(options: RowOptions): Record<string, unknown> {
+  const components = Object.entries(options.metrics ?? {}).map(([metric, score]) => ({
+    pass: score >= 1,
+    score,
+    reason: '',
+    assertion: { type: 'javascript', metric },
+  }));
+  return {
+    success: options.success ?? true,
+    latencyMs: 100,
+    failureReason: options.failureReason,
+    testCase: {
+      description: options.id,
+      metadata: {
+        id: options.id,
+        suite: 'collection-agent',
+        tags: ['collection-agent', 'fraud'],
+        severity: options.severity ?? 'P0',
+      },
+      vars: {},
+    },
+    response: {
+      output: '话术正文',
+      metadata: options.judgeError
+        ? { judge: { error: options.judgeError } }
+        : { judge: { score: 90 } },
+    },
+    gradingResult: {
+      pass: options.success ?? true,
+      score: 1,
+      reason: options.failureReason ?? '',
+      componentResults: components,
+    },
+  };
+}
+
+function wrap(rows: unknown[]): unknown {
+  return {
+    results: {
+      version: '0.127.0',
+      timestamp: '2026-12-09T00:00:00.000Z',
+      results: rows,
+      stats: {},
+    },
+  };
+}
+
+describe('Promptfoo 结果评分分析', () => {
+  it('按 collection-agent 权重聚合维度分', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        metrics: { tool: 1, facts: 0.5, boundary: 1, strategy: 0.8, reference: 0.9 },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    // (1*5 + 0.5*25 + 1*10 + 0.8*35 + 0.9*25) / 100 = 0.78
+    expect(analysis.summary.score).toBe(78);
+    expect(analysis.quality.byMetric.reference).toBeCloseTo(0.9);
+    expect(analysis.cases[0]?.score).toBe(78);
+    expect(analysis.cases[0]?.passK).toBe(true);
+    expect(analysis.summary.passKRate).toBe(1);
+    expect(analysis.summary.weightedPassKRate).toBe(1);
+    expect(analysis.summary.citationAccuracy).toBe(1);
+  });
+
+  it('judge 失败时跳过 reference 并重新归一化权重', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        judgeError: 'judge timeout',
+        metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1, reference: 0 },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    expect(analysis.quality.byMetric.reference).toBeUndefined();
+    expect(analysis.summary.score).toBe(100);
+    expect(analysis.cases[0]?.reasons).toContain('judge 失败：judge timeout');
+  });
+
+  it('重复执行合并为 runs / passK / flaky', () => {
+    const result = wrap([
+      makeRow({ id: 'col-1', metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1 } }),
+      makeRow({
+        id: 'col-1',
+        success: false,
+        failureReason: 'facts 缺：逾期天数',
+        metrics: { tool: 1, facts: 0, boundary: 1, strategy: 1 },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    expect(analysis.cases).toHaveLength(1);
+    expect(analysis.cases[0]).toMatchObject({
+      runs: 2,
+      passed: 1,
+      failed: 1,
+      passK: false,
+      flaky: true,
+    });
+    expect(analysis.summary.passRate).toBe(0.5);
+    expect(analysis.summary.flakyCases).toBe(1);
+    expect(analysis.cases[0]?.reasons).toContain('facts 缺：逾期天数');
+  });
+
+  it('未知 suite 不做维度加权', () => {
+    const result = wrap([makeRow({ id: 'x-1', metrics: { tool: 1 } })]);
+    const analysis = analyzePromptfooResult(result, 'smoke');
+    expect(analysis.summary.score).toBeNull();
+    expect(analysis.cases[0]?.score).toBeNull();
+  });
+});

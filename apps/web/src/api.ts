@@ -50,6 +50,7 @@ export const api = {
   },
   run: (id: string) => request<Run>(`/api/runs/${encodeURIComponent(id)}`),
   runLog: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/log?tail=2000`),
+  runConfig: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/config`),
   createRun: (input: CreateRunInput) =>
     request<Run>('/api/runs', { method: 'POST', body: JSON.stringify(input) }),
   cancelRun: (id: string) =>

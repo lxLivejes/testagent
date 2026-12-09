@@ -1,0 +1,108 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import providerModule from '../../../providers/agui-stream.js';
+
+const AguiStreamProvider =
+  (providerModule as unknown as { default?: unknown }).default ?? providerModule;
+
+const AGENT_CONFIG = {
+  baseUrl: 'http://agent.local',
+  chatPath: '/agui/run',
+  auth: { type: 'none' },
+  response: { format: 'agui' },
+};
+
+const JUDGE_CONTEXT = { vars: { expected_script: '请先确认身份，再提供还款方案' } };
+
+/** 模拟一次 AG-UI 运行：回答 + 带策略的 tool result + 结束事件 */
+function sseBody(): string {
+  const events = [
+    { type: 'TEXT_MESSAGE_CONTENT', delta: '请先确认身份，再提供还款方案。' },
+    {
+      type: 'TOOL_CALL_RESULT',
+      toolCallId: 't1',
+      content: JSON.stringify({ context: { strategy: { mustConfirmIdentity: true } } }),
+    },
+    { type: 'RUN_FINISHED' },
+  ];
+  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+}
+
+function stubFetch(judgeResponse: string) {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce(
+      new Response(sseBody(), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    )
+    .mockResolvedValueOnce(new Response(judgeResponse, { status: 200 }));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  for (const key of [
+    'JUDGE_API_BASE_URL',
+    'JUDGE_API_KEY',
+    'JUDGE_MODEL',
+    'JUDGE_TIMEOUT_MS',
+    'JUDGE_BASE_URL',
+    'COLLECTION_BASE_URL',
+    'EVAL_AGENT_CONFIG',
+  ]) {
+    delete process.env[key];
+  }
+});
+
+describe('agui provider LLM judge', () => {
+  it('配置 OpenAI 兼容接口时直连 /chat/completions 并解析评分', async () => {
+    process.env.JUDGE_API_BASE_URL = 'https://judge.local/v2/';
+    process.env.JUDGE_API_KEY = 'sk-test';
+    process.env.JUDGE_MODEL = 'spark-x2.6-4B';
+
+    const fetchMock = stubFetch(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content:
+                '```json\n{"score": 88, "passed": true, "dimensions": {"script": 90}, "reason": "ok"}\n```',
+            },
+          },
+        ],
+      }),
+    );
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    const result = await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('http://agent.local/agui/run');
+    const [judgeUrl, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(String(judgeUrl)).toBe('https://judge.local/v2/chat/completions');
+    expect((judgeInit.headers as Record<string, string>).Authorization).toBe('Bearer sk-test');
+    // 密钥只走请求头，不进入请求体
+    expect(String(judgeInit.body)).not.toContain('sk-test');
+    expect(result.metadata.judge).toEqual({
+      score: 88,
+      passed: true,
+      dimensions: { script: 90 },
+      reason: 'ok',
+    });
+  });
+
+  it('未配置 OpenAI 直连时回退外部 /api/judge', async () => {
+    process.env.JUDGE_BASE_URL = 'http://judge-service.local';
+
+    const fetchMock = stubFetch(
+      JSON.stringify({ success: true, data: { score: 70, passed: true } }),
+    );
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    const result = await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://judge-service.local/api/judge');
+    expect(result.metadata.judge).toEqual({ score: 70, passed: true });
+  });
+});

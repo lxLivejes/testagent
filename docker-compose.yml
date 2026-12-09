@@ -7,9 +7,11 @@ services:
       POSTGRES_USER: testagent
       POSTGRES_PASSWORD: testagent
       TZ: Asia/Shanghai
+    networks:
+      - testagent-net
     # 只绑定本机，避免数据库直接暴露到网络
     ports:
-      - '127.0.0.1:5434:5432'
+      - '0.0.0.0:35101:5432'
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -35,15 +37,22 @@ services:
         condition: service_healthy
     environment:
       HOST: 0.0.0.0
-      PORT: '35110'
+      PORT: '35100'
       DATABASE_URL: postgres://testagent:testagent@db:5432/testagent
       API_TOKEN: ${API_TOKEN:-}
       AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
       WEB_DIST: /app/apps/web/dist
       NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=1024}
+      JUDGE_API_BASE_URL: ${JUDGE_API_BASE_URL:-}
+      JUDGE_API_KEY: ${JUDGE_API_KEY:-}
+      JUDGE_MODEL: ${JUDGE_MODEL:-}
+      JUDGE_TIMEOUT_MS: ${JUDGE_TIMEOUT_MS:-120000}
       TZ: Asia/Shanghai
+    networks:
+      - testagent-net
     ports:
-      - '${EVAL_BIND:-127.0.0.1}:35110:35110'
+      - '${EVAL_BIND:-0.0.0.0}:35100:35100'
     extra_hosts:
       - 'host.docker.internal:host-gateway'
     logging:
@@ -52,6 +61,9 @@ services:
         max-size: '5m'
         max-file: '3'
     restart: unless-stopped
+
+networks:
+  testagent-net:
 
 volumes:
   pgdata:

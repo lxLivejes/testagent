@@ -25,6 +25,7 @@
     "db:up": "docker compose up -d db",
     "db:down": "docker compose down",
     "db:migrate": "npm run migrate -w @testagent/db",
+    "db:seed": "npm run seed -w @testagent/db",
     "start": "npm run start -w @testagent/server"
   },
   "devDependencies": {

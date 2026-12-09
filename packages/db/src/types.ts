@@ -15,6 +15,9 @@ export interface RunsTable {
   note: string;
   agent_id: string | null;
   repeat: number;
+  exit_code: number | null;
+  case_ids: Generated<unknown>;
+  engine: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
   started_at: Generated<Date | null>;
