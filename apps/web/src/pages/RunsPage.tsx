@@ -679,7 +679,13 @@ export default function RunsPage() {
                           title: '计入总分',
                           dataIndex: 'contribution',
                           width: 100,
-                          render: (value: number | null) => formatPoints(value),
+                          // 维度缺失（如用例选择「无」不做工具调用评测）时不计入总分，明确标注不涉及
+                          render: (value: number | null) =>
+                            value === null ? (
+                              <Typography.Text type="secondary">不涉及</Typography.Text>
+                            ) : (
+                              formatPoints(value)
+                            ),
                         },
                         {
                           title: '原因',
