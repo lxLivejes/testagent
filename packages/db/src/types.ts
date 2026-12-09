@@ -18,6 +18,7 @@ export interface RunsTable {
   exit_code: number | null;
   case_ids: Generated<unknown>;
   engine: string | null;
+  analysis: Generated<unknown>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
   started_at: Generated<Date | null>;

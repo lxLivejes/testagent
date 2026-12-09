@@ -9,6 +9,7 @@ import type { RunTypeInfo } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
 import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
+import { analyzePromptfooResult } from './modules/runs/analysis.js';
 import { summarizePromptfooResult, type ResultSummary } from './modules/runs/result.js';
 import type { RunRow } from './modules/runs/service.js';
 
@@ -313,6 +314,25 @@ class Runner {
         }
       }
 
+      // 分析摘要落库，趋势图与列表直接读取，不重算 result.json
+      const analysis = payload ? analyzePromptfooResult(payload, suite) : null;
+      const analysisSummary = analysis
+        ? {
+            suite,
+            score: analysis.summary.score,
+            passRate: analysis.summary.passRate,
+            passKRate: analysis.summary.passKRate,
+            passKCount: analysis.summary.passKCount,
+            cases: analysis.summary.cases,
+            runs: analysis.summary.runs,
+            flakyCases: analysis.summary.flakyCases,
+            errorRate: analysis.summary.errorRate,
+            weightedPassKRate: analysis.summary.weightedPassKRate,
+            engineVersion: analysis.engineVersion,
+            caseSetHash: analysis.caseSetHash,
+          }
+        : null;
+
       await db.transaction().execute(async (trx) => {
         const updated = await trx
           .updateTable('runs')
@@ -324,6 +344,7 @@ class Runner {
             engine: 'promptfoo',
             case_ids: selectedCaseIds,
             error: errorMessage,
+            analysis: analysisSummary,
             summary: {
               total: summary.total,
               passed: summary.passed,

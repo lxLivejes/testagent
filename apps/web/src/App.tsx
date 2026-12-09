@@ -6,11 +6,13 @@ import AgentsPage from './pages/AgentsPage';
 import BaselinesPage from './pages/BaselinesPage';
 import CasesPage from './pages/CasesPage';
 import RunsPage from './pages/RunsPage';
+import TrendsPage from './pages/TrendsPage';
 
 const { Sider, Header, Content } = Layout;
 
 const navItems = [
   { key: '/runs', label: '运行中心' },
+  { key: '/trends', label: '趋势' },
   { key: '/cases', label: '评测集' },
   { key: '/agents', label: 'Agent 配置' },
   { key: '/baselines', label: '基线' },
@@ -59,6 +61,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Navigate to="/runs" replace />} />
             <Route path="/runs" element={<RunsPage />} />
+            <Route path="/trends" element={<TrendsPage />} />
             <Route path="/cases" element={<CasesPage />} />
             <Route path="/agents" element={<AgentsPage />} />
             <Route path="/baselines" element={<BaselinesPage />} />

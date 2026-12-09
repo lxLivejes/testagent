@@ -11,6 +11,7 @@ import { registerBaselineRoutes } from './modules/baselines/routes.js';
 import { registerCaseRoutes } from './modules/cases/routes.js';
 import { registerHealthRoutes, registerMetaRoutes } from './modules/health/routes.js';
 import { registerRunRoutes } from './modules/runs/routes.js';
+import { registerTrendRoutes } from './modules/trends/routes.js';
 import { createAuthenticate } from './plugins/auth.js';
 
 export interface BuildAppOptions {
@@ -84,6 +85,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     registerRunRoutes(api);
     registerCaseRoutes(api);
     registerBaselineRoutes(api);
+    registerTrendRoutes(api);
   });
 
   const webDist = options.webDist ? path.resolve(options.webDist) : null;

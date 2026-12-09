@@ -81,6 +81,14 @@ async function waitForStatus(
   return 'timeout';
 }
 
+/** 状态先于 RunLogWriter.close() 落库，日志写入需要等一拍 */
+async function waitFor(check: () => boolean, timeoutMs = 1500): Promise<void> {
+  const start = Date.now();
+  while (!check() && Date.now() - start < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
 describe('Promptfoo Runner', () => {
   beforeEach(() => {
     process.env.PROMPTFOO_BIN = FIXTURE;
@@ -122,7 +130,10 @@ describe('Promptfoo Runner', () => {
     expect(finished?.exit_code).toBe(0);
     expect(finished?.engine).toBe('promptfoo');
     expect(finished?.case_ids).toEqual(['smoke-1']);
+    // fake result 的 3 行没有用例 id，分析按同一用例合并
+    expect(finished?.analysis).toMatchObject({ suite: 'smoke', cases: 1, passRate: 1 });
     expect(store.runConfigIds).toContain('run-success');
+    await waitFor(() => store.writes.some((w) => /run_logs/.test(w.sql)));
     const logWrite = store.writes.find((w) => /run_logs/.test(w.sql));
     expect(logWrite).toBeDefined();
   });

@@ -17,6 +17,7 @@ export interface RunRowLike {
   exit_code: number | null;
   case_ids: string[] | null;
   engine: string | null;
+  analysis?: unknown;
   summary: unknown;
   error: string | null;
   created_at: Date;

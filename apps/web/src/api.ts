@@ -10,6 +10,7 @@ import type {
   Paginated,
   Run,
   RunAnalysisResponse,
+  TrendResponse,
 } from '@testagent/shared';
 
 type ApiResponse<T> =
@@ -41,6 +42,12 @@ async function requestText(path: string): Promise<string> {
 export const api = {
   health: () => request<HealthResponse>('/api/health'),
   meta: () => request<MetaResponse>('/api/meta'),
+  trends: (params: { days?: number; type?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.days) query.set('days', String(params.days));
+    if (params.type) query.set('type', params.type);
+    return request<TrendResponse>(`/api/trends?${query.toString()}`);
+  },
 
   runs: (params: { page?: number; pageSize?: number; type?: string; status?: string } = {}) => {
     const query = new URLSearchParams();

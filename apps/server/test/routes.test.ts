@@ -251,6 +251,16 @@ describe('运行接口契约（fake db）', () => {
     expect(removed.json().data.type).toBe('smoke');
   });
 
+  it('趋势接口：默认 30 天，days 超范围返回 VALIDATION_ERROR', async () => {
+    const okRes = await app.inject({ method: 'GET', url: '/api/trends' });
+    expect(okRes.statusCode).toBe(200);
+    expect(okRes.json().data.points).toEqual([]);
+
+    const bad = await app.inject({ method: 'GET', url: '/api/trends?days=0' });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json().error).toBe('VALIDATION_ERROR');
+  });
+
   it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/meta' });
     expect(res.statusCode).toBe(200);

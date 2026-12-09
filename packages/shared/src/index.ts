@@ -250,3 +250,25 @@ export interface RunAnalysisResponse {
   baseline: BaselineSummary | null;
   comparison: RunComparison | null;
 }
+
+/* ── 趋势 ──────────────────────────────────────────────────── */
+
+export interface TrendPoint {
+  runId: string;
+  type: string;
+  status: string;
+  createdAt: string;
+  score: number | null;
+  passRate: number | null;
+  passKRate: number | null;
+  passKCount: number;
+  cases: number;
+  runs: number;
+  flakyCases: number;
+  errorRate: number | null;
+  weightedPassKRate: number | null;
+}
+
+export interface TrendResponse {
+  points: TrendPoint[];
+}
