@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
@@ -520,6 +520,20 @@ export default function RunsPage() {
       ? (analysisData.analysis.cases.find((item) => item.id === judgeCaseId) ?? null)
       : null;
 
+  // 执行多次的用例默认展开逐次明细；只在用例/执行次数变化时重置，保留手动收起
+  const expandedSignature = analysisData
+    ? analysisData.analysis.cases.map((item) => `${item.id}:${item.attempts.length}`).join('|')
+    : '';
+  const expandedApplied = useRef('');
+  const [expandedCases, setExpandedCases] = useState<string[]>([]);
+  useEffect(() => {
+    if (!analysisData || expandedApplied.current === expandedSignature) return;
+    expandedApplied.current = expandedSignature;
+    setExpandedCases(
+      analysisData.analysis.cases.filter((item) => item.attempts.length > 1).map((item) => item.id),
+    );
+  }, [analysisData, expandedSignature]);
+
   return (
     <>
       <div className="page-head">
@@ -610,6 +624,8 @@ export default function RunsPage() {
           setSelectedId(null);
           setScoreCase(null);
           setJudgeCaseId(null);
+          setExpandedCases([]);
+          expandedApplied.current = '';
         }}
         width={900}
         title={`运行详情 ${detail.data ? formatRunNumber(detail.data.seq) : ''}`}
@@ -687,6 +703,8 @@ export default function RunsPage() {
                   dataSource={analysisData.analysis.cases}
                   pagination={false}
                   expandable={{
+                    expandedRowKeys: expandedCases,
+                    onExpandedRowsChange: (keys) => setExpandedCases(keys.map(String)),
                     expandedRowRender: (row) => {
                       const weights = analysisData.analysis.quality.weights;
                       const attemptRows: AttemptView[] = row.attempts.map((attempt) => ({
