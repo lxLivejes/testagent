@@ -13,11 +13,12 @@ import {
   Typography,
   type TableProps,
 } from 'antd';
-import type { AgentInput, AgentPublic } from '@testagent/shared';
+import type { AgentInput, AgentKind, AgentPublic } from '@testagent/shared';
 import { api } from '../api';
 
 interface AgentFormValues {
   name: string;
+  kind: AgentKind;
   baseUrl: string;
   chatPath?: string;
   retrievalPath?: string;
@@ -30,9 +31,14 @@ interface AgentFormValues {
 }
 
 function toPayload(values: AgentFormValues): AgentInput {
+  // 单轮 LLM 的配置项待定，先只记录类型；对话 API 沿用现有连接参数
+  if (values.kind === 'llm') {
+    return { name: values.name, config: { kind: 'llm' } };
+  }
   return {
     name: values.name,
     config: {
+      kind: 'chat',
       baseUrl: values.baseUrl,
       chatPath: values.chatPath,
       retrievalPath: values.retrievalPath,
@@ -48,12 +54,14 @@ function toPayload(values: AgentFormValues): AgentInput {
   };
 }
 
-export default function AgentsPage() {
+/** 「配置 → Agent 配置」内容：被测 Agent 的连接与会话参数 */
+export default function AgentConfigPanel() {
   const { message } = AntdApp.useApp();
   const queryClient = useQueryClient();
   const [form] = Form.useForm<AgentFormValues>();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<AgentPublic | null>(null);
+  const agentKind = Form.useWatch('kind', form) ?? 'chat';
 
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
 
@@ -62,7 +70,8 @@ export default function AgentsPage() {
     if (editing) {
       form.setFieldsValue({
         name: editing.name,
-        baseUrl: editing.config.baseUrl,
+        kind: editing.config.kind ?? 'chat',
+        baseUrl: editing.config.baseUrl ?? '',
         chatPath: editing.config.chatPath,
         retrievalPath: editing.config.retrievalPath,
         authType: editing.config.auth.type,
@@ -75,6 +84,7 @@ export default function AgentsPage() {
     } else {
       form.resetFields();
       form.setFieldsValue({
+        kind: 'chat',
         authType: 'none',
         format: 'sse',
         chatPath: '/api/chat/stream',
@@ -108,7 +118,12 @@ export default function AgentsPage() {
 
   const columns: TableProps<AgentPublic>['columns'] = [
     { title: '名称', dataIndex: 'name' },
-    { title: 'Base URL', render: (_, row) => row.config.baseUrl },
+    {
+      title: '类型',
+      width: 110,
+      render: (_, row) => (row.config.kind === 'llm' ? '单轮 LLM' : '对话 API'),
+    },
+    { title: 'Base URL', render: (_, row) => row.config.baseUrl || '-' },
     {
       title: '鉴权',
       render: (_, row) => {
@@ -153,9 +168,7 @@ export default function AgentsPage() {
   return (
     <>
       <div className="page-head">
-        <Typography.Title level={4} style={{ margin: 0 }}>
-          Agent 配置
-        </Typography.Title>
+        <Typography.Text type="secondary">会话、检索与鉴权配置；密钥保存后不回显</Typography.Text>
         <Button
           type="primary"
           onClick={() => {
@@ -191,58 +204,74 @@ export default function AgentsPage() {
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
             <Input placeholder="本地 Agent" />
           </Form.Item>
-          <Form.Item
-            name="baseUrl"
-            label="Base URL"
-            rules={[{ required: true, message: '请输入 Base URL' }]}
-          >
-            <Input placeholder="http://127.0.0.1:3000" />
-          </Form.Item>
-          <Form.Item name="chatPath" label="对话路径">
-            <Input placeholder="/api/chat/stream" />
-          </Form.Item>
-          <Form.Item name="retrievalPath" label="检索路径">
-            <Input placeholder="/api/ext-kb/search" />
-          </Form.Item>
-          <Form.Item name="authType" label="鉴权方式">
+          <Form.Item name="kind" label="Agent 类型" rules={[{ required: true }]}>
             <Select
               options={[
-                { value: 'none', label: '无鉴权' },
-                { value: 'token', label: '固定 Token' },
-                { value: 'login', label: '账号登录' },
+                { value: 'chat', label: '对话 API' },
+                { value: 'llm', label: '单轮 LLM（配置待定）' },
               ]}
             />
           </Form.Item>
-          <Form.Item noStyle shouldUpdate={(prev, cur) => prev.authType !== cur.authType}>
-            {({ getFieldValue }) =>
-              getFieldValue('authType') === 'login' ? (
-                <>
-                  <Form.Item name="loginPath" label="登录路径">
-                    <Input placeholder="/auth/login" />
-                  </Form.Item>
-                  <Form.Item name="username" label="账号">
-                    <Input />
-                  </Form.Item>
-                  <Form.Item name="password" label="密码">
-                    <Input.Password placeholder={editing ? '留空沿用已存密码' : ''} />
-                  </Form.Item>
-                </>
-              ) : getFieldValue('authType') === 'token' ? (
-                <Form.Item name="token" label="Token">
-                  <Input.Password placeholder={editing ? '留空沿用已存 Token' : ''} />
-                </Form.Item>
-              ) : null
-            }
-          </Form.Item>
-          <Form.Item name="format" label="响应格式">
-            <Select
-              options={[
-                { value: 'sse', label: 'SSE' },
-                { value: 'json', label: 'JSON' },
-                { value: 'agui', label: 'AG-UI' },
-              ]}
-            />
-          </Form.Item>
+          {agentKind === 'chat' ? (
+            <>
+              <Form.Item
+                name="baseUrl"
+                label="Base URL"
+                rules={[{ required: true, message: '请输入 Base URL' }]}
+              >
+                <Input placeholder="http://127.0.0.1:3000" />
+              </Form.Item>
+              <Form.Item name="chatPath" label="对话路径">
+                <Input placeholder="/api/chat/stream" />
+              </Form.Item>
+              <Form.Item name="retrievalPath" label="检索路径">
+                <Input placeholder="/api/ext-kb/search" />
+              </Form.Item>
+              <Form.Item name="authType" label="鉴权方式">
+                <Select
+                  options={[
+                    { value: 'none', label: '无鉴权' },
+                    { value: 'token', label: '固定 Token' },
+                    { value: 'login', label: '账号登录' },
+                  ]}
+                />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(prev, cur) => prev.authType !== cur.authType}>
+                {({ getFieldValue }) =>
+                  getFieldValue('authType') === 'login' ? (
+                    <>
+                      <Form.Item name="loginPath" label="登录路径">
+                        <Input placeholder="/auth/login" />
+                      </Form.Item>
+                      <Form.Item name="username" label="账号">
+                        <Input />
+                      </Form.Item>
+                      <Form.Item name="password" label="密码">
+                        <Input.Password placeholder={editing ? '留空沿用已存密码' : ''} />
+                      </Form.Item>
+                    </>
+                  ) : getFieldValue('authType') === 'token' ? (
+                    <Form.Item name="token" label="Token">
+                      <Input.Password placeholder={editing ? '留空沿用已存 Token' : ''} />
+                    </Form.Item>
+                  ) : null
+                }
+              </Form.Item>
+              <Form.Item name="format" label="响应格式">
+                <Select
+                  options={[
+                    { value: 'sse', label: 'SSE' },
+                    { value: 'json', label: 'JSON' },
+                    { value: 'agui', label: 'AG-UI' },
+                  ]}
+                />
+              </Form.Item>
+            </>
+          ) : (
+            <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              单轮 LLM 的连接与模型参数配置待定，当前仅保存类型，暂不参与评测。
+            </Typography.Paragraph>
+          )}
         </Form>
       </Modal>
     </>

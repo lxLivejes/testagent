@@ -68,6 +68,12 @@ export interface RunCaseVerdictsTable {
   updated_at: Date;
 }
 
+export interface AppSettingsTable {
+  key: string;
+  value: unknown;
+  updated_at: Generated<Date>;
+}
+
 export interface Database {
   agents: AgentsTable;
   runs: RunsTable;
@@ -77,4 +83,5 @@ export interface Database {
   run_configs: RunConfigsTable;
   run_logs: RunLogsTable;
   run_case_verdicts: RunCaseVerdictsTable;
+  app_settings: AppSettingsTable;
 }

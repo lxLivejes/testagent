@@ -12,6 +12,7 @@ import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/ru
 import { analyzePromptfooResult } from './modules/runs/analysis.js';
 import { summarizePromptfooResult, type ResultSummary } from './modules/runs/result.js';
 import type { RunRow } from './modules/runs/service.js';
+import { getJudgePrompt } from './modules/settings/service.js';
 
 /** 可跑的评测类型。kind=promptfoo 的 id 由 config.ts 的 suiteForType 映射到 suite。 */
 export const RUN_TYPES: RunTypeInfo[] = [
@@ -164,6 +165,8 @@ class Runner {
       .executeTakeFirst();
     if (!agent) throw new Error(`Agent 不存在：${run.agent_id}`);
     const agentConfig = (agent.config ?? {}) as AgentConfig | undefined;
+    // 提示词属运行配置，经子进程环境注入，不写 YAML / 日志
+    const judgePrompt = await getJudgePrompt(db);
 
     const { text, providerLabel, selectedCaseIds, suiteCaseCount, timeoutMs } =
       await buildPromptfooConfig(db, {
@@ -214,6 +217,7 @@ class Runner {
           NO_COLOR: '1',
           PROMPTFOO_DISABLE_TELEMETRY: '1',
           EVAL_AGENT_CONFIG: JSON.stringify(agentConfig),
+          EVAL_JUDGE_PROMPT: judgePrompt,
         },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],

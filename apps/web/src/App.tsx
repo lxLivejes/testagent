@@ -1,11 +1,9 @@
-import { useQuery } from '@tanstack/react-query';
-import { Layout, Menu, Space, Tag, Typography } from 'antd';
+import { Layout, Menu, Typography } from 'antd';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { api } from './api';
-import AgentsPage from './pages/AgentsPage';
 import BaselinesPage from './pages/BaselinesPage';
 import CasesPage from './pages/CasesPage';
 import RunsPage from './pages/RunsPage';
+import SettingsPage from './pages/SettingsPage';
 import TrendsPage from './pages/TrendsPage';
 
 const { Sider, Header, Content } = Layout;
@@ -14,21 +12,13 @@ const navItems = [
   { key: '/runs', label: '运行中心' },
   { key: '/trends', label: '趋势' },
   { key: '/cases', label: '评测集' },
-  { key: '/agents', label: 'Agent 配置' },
+  { key: '/settings', label: '配置' },
   { key: '/baselines', label: '基线' },
 ];
 
 export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: api.health,
-    refetchInterval: 10000,
-    retry: false,
-  });
-
-  const up = Boolean(health.data?.ok && health.data.db);
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -37,7 +27,6 @@ export default function App() {
           <span className="brand-logo">A</span>
           <div>
             <strong>Agent 评测</strong>
-            <div className="brand-sub">Fastify · React · PG</div>
           </div>
         </div>
         <Menu
@@ -51,11 +40,6 @@ export default function App() {
       <Layout>
         <Header className="app-header">
           <Typography.Text type="secondary">评测运行、用例与基线管理</Typography.Text>
-          <Space>
-            <Tag color={up ? 'green' : health.isError ? 'red' : 'default'}>
-              {up ? 'API + DB 正常' : '服务检查中'}
-            </Tag>
-          </Space>
         </Header>
         <Content style={{ padding: 24 }}>
           <Routes>
@@ -63,7 +47,8 @@ export default function App() {
             <Route path="/runs" element={<RunsPage />} />
             <Route path="/trends" element={<TrendsPage />} />
             <Route path="/cases" element={<CasesPage />} />
-            <Route path="/agents" element={<AgentsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/agents" element={<Navigate to="/settings" replace />} />
             <Route path="/baselines" element={<BaselinesPage />} />
             <Route path="*" element={<Navigate to="/runs" replace />} />
           </Routes>

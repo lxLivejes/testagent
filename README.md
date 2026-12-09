@@ -18,7 +18,7 @@ Agent 评测平台：**Fastify + PostgreSQL + React**。支持真实评测链路
 ```
 apps/
   server/              Fastify API、运行队列、Demo 执行器
-    src/modules/       health / agents / runs / cases / baselines
+    src/modules/       health / agents / runs / cases / baselines / trends / settings
       <domain>/        routes.ts（薄路由）+ service.ts（业务/查询）
     src/common/        分页等公共能力
     src/plugins/       鉴权 hook
@@ -76,6 +76,10 @@ AG-UI provider 的 LLM judge 优先直连 OpenAI 兼容接口：配置 `JUDGE_AP
 `JUDGE_MODEL`（可选 `JUDGE_TIMEOUT_MS`，默认 120s），请求 `POST {base}/chat/completions`，返回
 `score / passed / dimensions / reason`；未配置时回退到外部 `JUDGE_BASE_URL`（或 `COLLECTION_BASE_URL`）
 的 `/api/judge`。密钥只经环境变量注入，不写 YAML/日志。
+
+judge 的系统提示词可在页面「配置 → 提示词配置」修改，存 `app_settings`（key = `judge.prompt`）；
+运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
+该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
 
 ### 容器模式
 
@@ -149,6 +153,10 @@ GET    /api/baselines?page=&pageSize=
 GET    /api/baselines/:type
 DELETE /api/baselines/:type
 
+GET    /api/settings/judge          当前生效的 LLM judge 提示词（未保存时返回内置默认）
+PUT    /api/settings/judge          { systemPrompt } 保存自定义提示词
+DELETE /api/settings/judge          恢复内置默认提示词
+
 GET    /api/trends?days=30&type=  趋势点（运行完成时的分析摘要）
 GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例摘要，最多 200 次运行）
 ```
@@ -157,13 +165,15 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 
 ## 设计说明
 
-- **元数据、日志、结果都在 PG**：`agents / runs / cases / baselines / run_results / run_configs / run_logs`。单次结果只有几百 KB，暂不拆对象存储。
+- **元数据、日志、结果都在 PG**：`agents / runs / cases / baselines / run_results / run_configs / run_logs / app_settings`。单次结果只有几百 KB，暂不拆对象存储。
+- **配置页**：Agent 连接/鉴权配置与 LLM judge 提示词统一放在「配置」页；提示词存 `app_settings`，未保存时使用内置默认值，删除即恢复默认。
 - **Agent 密钥**：密码/token 存在 `agents.config`，列表接口只返回 `hasPassword / hasToken`；编辑时留空表示沿用。
+- **Agent 类型**：`config.kind = chat`（对话 API，现有评测链路）或 `llm`（单轮 LLM，配置项待定，仅记录类型，暂不参与评测）。未设置 `kind` 的历史配置按 `chat` 处理。
 - **队列**：当前是单进程内存队列 + Demo 执行器，同一时间只跑一个；服务重启会把未完成的运行标为 `interrupted`。
 - **日志批写**：`RunLogWriter` 满 20 条或 5 秒 flush，flush 串行，结束时 `close()` 写剩余，避免大字段 O(n²) 重写。
 - **鉴权**：除健康检查外的 API 注册在带 `preHandler` 鉴权的 scope 内，新路由自动受保护。
 - **迁移**：按文件名排序执行，`_migrations` 记录 checksum，应用时加 PostgreSQL advisory lock，多实例同时启动也安全。
-- **用例编辑**：`cases(suite, id, record)` 是用例的唯一来源（YAML 只在首次初始化时导入）。`POST/PUT/DELETE /api/cases` 支持新建、编辑、删除；服务端归一化 query 必填、id 安全字符、tags/severity/repeat 默认值，列表字段统一成数组，未在表单中的字段原样保留。编辑后下一次运行生效，已完成的运行与基线是快照，不受影响。催收套件的「预期工具」可选「无（不做工具调用评测）」，此时不写 `expected_tool / expected_tool_args`，运行配置不会生成 tool 断言。
+- **用例编辑**：`cases(suite, id, record)` 是用例的唯一来源（YAML 只在首次初始化时导入）。`POST/PUT/DELETE /api/cases` 支持新建、编辑、删除；服务端归一化 query 必填、id 安全字符、tags/severity/repeat 默认值，列表字段统一成数组，未在表单中的字段原样保留。编辑后下一次运行生效，已完成的运行与基线是快照，不受影响。点击「套件」列可直接打开该用例的编辑弹窗。催收套件的「预期工具」可选「无（不做工具调用评测）」，此时不写 `expected_tool / expected_tool_args`，运行配置不会生成 tool 断言。
 - **Promptfoo 真实评测**：`type=promptfoo`（冒烟）与 `type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。smoke 断言为 contains/forbidden/非空；collection-agent 断言为 tool/facts/boundary/strategy/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用；未设置预期工具的用例只生成其余断言，评分时按实际维度重新归一化权重。collection-agent 的 `vars` 含 `query` 与 `expected_script`，后者供 provider 的 LLM judge 与结果页话术对比使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`。
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。得分明细里未参与评分的维度（如选择「无」时的 tool）在「计入总分」列显示「不涉及」。同时返回每条用例的预期话术与每次运行的实际话术（从 `response.output` 提取 `【话术正文】…【话术正文结束】`，旧运行回退到 cases 表的 `expected_script`），前端提供并排 diff。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **人工判定**：是否通过由人按每次执行判定（`run_case_verdicts`，主键 `run_id + case_id + run_index`，迁移 004），`PUT /api/runs/:id/verdicts` 设置或清除；未判定的执行不计入通过率与通过/失败汇总。断言 passK、通过率、flaky 仍作为自动参考展示，运行状态只表示执行结果。趋势只使用质量分，不接入人工判定。

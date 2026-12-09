@@ -42,6 +42,12 @@ export interface CaseRowLike {
   updated_at: Date | null;
 }
 
+export interface SettingRowLike {
+  key: string;
+  value: unknown;
+  updated_at: Date;
+}
+
 export interface RunFakeStore {
   runs: RunRowLike[];
   agents: AgentRowLike[];
@@ -50,6 +56,7 @@ export interface RunFakeStore {
   writes: Write[];
   runResults?: Array<{ run_id: string; result: unknown; created_at: Date }>;
   baselines?: Array<{ type: string; run_id: string; record: unknown; created_at: Date }>;
+  settings?: SettingRowLike[];
   verdicts?: Array<{
     run_id: string;
     case_id: string;
@@ -143,6 +150,34 @@ class RecordingRunDriver implements Driver {
     if (/from "agents"/.test(compiled.sql)) {
       const id = lastParam(compiled.parameters);
       return { rows: id ? this.store.agents.filter((row) => row.id === String(id)) : [] };
+    }
+    if (/insert into ["']app_settings["']?/.test(compiled.sql)) {
+      // 列顺序与 settings service 的 values 一致：key / value / updated_at；upsert 覆盖同 key
+      const [key, value, updatedAt] = compiled.parameters;
+      const settings = (this.store.settings ??= []);
+      const next: SettingRowLike = {
+        key: String(key),
+        value,
+        updated_at: (updatedAt as Date | undefined) ?? new Date(),
+      };
+      const index = settings.findIndex((row) => row.key === next.key);
+      if (index >= 0) settings[index] = next;
+      else settings.push(next);
+      return { rows: [next] };
+    }
+    if (/delete from ["']app_settings["']?/.test(compiled.sql)) {
+      const key = String(compiled.parameters[0]);
+      const settings = this.store.settings ?? [];
+      const index = settings.findIndex((row) => row.key === key);
+      if (index >= 0) settings.splice(index, 1);
+      return { rows: [] };
+    }
+    if (/from ["']app_settings["']?/.test(compiled.sql)) {
+      const keyIdx = paramIndex(compiled.sql, 'key');
+      const rows = (this.store.settings ?? []).filter(
+        (row) => keyIdx < 0 || row.key === String(compiled.parameters[keyIdx]),
+      );
+      return { rows };
     }
     if (/insert into ["']cases["']?/.test(compiled.sql)) {
       // 列顺序与 service 的 values 对象一致：suite / id / sort_order / record / updated_at

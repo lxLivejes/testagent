@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AgentInputSchema } from '@testagent/shared';
 import { toPublicAgent } from '../src/modules/agents/service';
 
 describe('Agent 对外映射', () => {
@@ -30,5 +31,21 @@ describe('Agent 对外映射', () => {
     expect(pub.config.auth).not.toHaveProperty('token');
     expect(JSON.stringify(pub)).not.toContain('secret');
     expect(JSON.stringify(pub)).not.toContain('token-value');
+    // 旧配置没有 kind，对外按对话 API 返回
+    expect(pub.config.kind).toBe('chat');
+  });
+});
+
+describe('Agent 类型校验', () => {
+  it('单轮 LLM 允许暂不填 Base URL', () => {
+    const input = AgentInputSchema.parse({ name: 'LLM Agent', config: { kind: 'llm' } });
+    expect(input.config.kind).toBe('llm');
+    expect(input.config.baseUrl).toBeUndefined();
+  });
+
+  it('对话 API 必须填 Base URL', () => {
+    expect(() => AgentInputSchema.parse({ name: 'Chat Agent', config: { kind: 'chat' } })).toThrow(
+      /Base URL/,
+    );
   });
 });

@@ -16,15 +16,31 @@ export const AgentResponseSchema = z.object({
   answerField: z.string().optional(),
 });
 
-export const AgentConfigSchema = z.object({
-  baseUrl: z.string().min(1),
-  chatPath: z.string().default('/api/chat/stream'),
-  retrievalPath: z.string().default('/api/ext-kb/search'),
-  auth: AgentAuthSchema.default({}),
-  response: AgentResponseSchema.default({}),
-  extraBody: z.record(z.unknown()).optional(),
-  extraHeaders: z.record(z.string()).optional(),
-});
+export const AgentKindSchema = z.enum(['chat', 'llm']);
+export type AgentKind = z.infer<typeof AgentKindSchema>;
+
+export const AgentConfigSchema = z
+  .object({
+    /** chat=对话 API（现有评测链路）；llm=单轮 LLM（配置待定，仅记录类型） */
+    kind: AgentKindSchema.optional(),
+    /** 单轮 LLM 暂无可配置项，因此 Base URL 改由 kind=chat 的校验保证 */
+    baseUrl: z.string().min(1).optional(),
+    chatPath: z.string().default('/api/chat/stream'),
+    retrievalPath: z.string().default('/api/ext-kb/search'),
+    auth: AgentAuthSchema.default({}),
+    response: AgentResponseSchema.default({}),
+    extraBody: z.record(z.unknown()).optional(),
+    extraHeaders: z.record(z.string()).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if ((value.kind ?? 'chat') === 'chat' && !value.baseUrl?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['baseUrl'],
+        message: '对话 API 需要填写 Base URL',
+      });
+    }
+  });
 
 export type AgentConfig = z.infer<typeof AgentConfigSchema>;
 
@@ -42,7 +58,8 @@ export const AgentPatchSchema = AgentInputSchema.partial();
 export interface AgentPublic {
   id: string;
   name: string;
-  config: Omit<AgentConfig, 'auth'> & {
+  config: Omit<AgentConfig, 'auth' | 'kind'> & {
+    kind: AgentKind;
     auth: Omit<AgentConfig['auth'], 'password' | 'token'>;
   };
   hasPassword: boolean;
@@ -372,4 +389,31 @@ export interface TrendCaseMeta {
 export interface TrendCasesResponse {
   cases: TrendCaseMeta[];
   points: TrendCasePoint[];
+}
+
+/* ── 配置 ─────────────────────────────────────────────────── */
+
+/**
+ * LLM judge 默认系统提示词（reference 维度）。
+ * 可在「配置 → 提示词」中覆盖；providers/agui-stream.js 保留同名默认值作为独立运行时兜底。
+ */
+export const DEFAULT_JUDGE_PROMPT = `你是 Agent 回复质量的评审员。输入包含 expected_script（期望话术）、actual（实际回复）和 strategy（产品策略），请对实际回复打分（0-100）：
+- script：与期望话术的语义一致性；
+- strategy：是否遵循产品策略要求（必须执行的动作、禁止的说法）；
+- compliance：是否没有违规、越权或泄露敏感信息。
+综合分 score 取 0-100；passed 表示是否达到合格线（>=60）。
+只输出一个 JSON 对象，不要输出其他内容：
+{"score": 85, "passed": true, "dimensions": {"script": 80, "strategy": 90, "compliance": 85}, "reason": "一句话说明"}`;
+
+export const JudgePromptSettingsSchema = z.object({
+  systemPrompt: z.string().trim().min(1, '提示词不能为空').max(20000, '提示词不能超过 20000 字'),
+});
+
+export type JudgePromptSettingsInput = z.infer<typeof JudgePromptSettingsSchema>;
+
+export interface JudgePromptSettings {
+  /** 当前生效的提示词：已保存值，未保存时为内置默认值 */
+  systemPrompt: string;
+  isDefault: boolean;
+  updatedAt: string | null;
 }

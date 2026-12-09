@@ -241,10 +241,10 @@ export default function CasesPage() {
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
 
-  // 催收套件只接受 AG-UI Agent；冒烟等对话套件用非 AG-UI Agent
+  // 催收套件只接受 AG-UI Agent；冒烟等对话套件用非 AG-UI Agent；单轮 LLM 配置待定，暂不参与评测
   const agentOptions = (agents.data ?? [])
     .filter((agent) => {
-      if (!runCase) return false;
+      if (!runCase || agent.config.kind === 'llm') return false;
       const format = agent.config.response.format;
       return runCase.suite === 'collection-agent' ? format === 'agui' : format !== 'agui';
     })
@@ -358,7 +358,17 @@ export default function CasesPage() {
   };
 
   const columns: TableProps<CaseItem>['columns'] = [
-    { title: '套件', dataIndex: 'suite', width: 150 },
+    {
+      title: '套件',
+      dataIndex: 'suite',
+      width: 150,
+      // 点击套件直接打开编辑弹窗，与「编辑」操作等价
+      render: (value: string, row) => (
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openEdit(row)}>
+          {value}
+        </Button>
+      ),
+    },
     { title: '用例 ID', dataIndex: 'id', width: 220 },
     {
       title: '标题 / 输入',

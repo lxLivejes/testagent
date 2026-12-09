@@ -22,7 +22,7 @@ export function toPublicAgent(row: AgentRow): AgentPublic {
   return {
     id: row.id,
     name: row.name,
-    config: { ...config, auth },
+    config: { ...config, kind: config.kind ?? 'chat', auth },
     hasPassword: Boolean(password),
     hasToken: Boolean(token),
     createdAt: row.created_at.toISOString(),
@@ -33,6 +33,7 @@ export function toPublicAgent(row: AgentRow): AgentPublic {
 function mergeConfig(existing: AgentConfig, next: AgentConfig): AgentConfig {
   return {
     ...next,
+    kind: next.kind ?? existing.kind ?? 'chat',
     auth: {
       ...next.auth,
       password: next.auth.password || existing.auth.password,
@@ -59,7 +60,7 @@ export async function createAgent(db: Kysely<Database>, input: AgentWriteInput):
     .values({
       id: randomUUID(),
       name: input.name,
-      config: input.config,
+      config: { ...input.config, kind: input.config.kind ?? 'chat' },
       created_at: now,
       updated_at: now,
     })

@@ -51,6 +51,7 @@ afterEach(() => {
     'JUDGE_BASE_URL',
     'COLLECTION_BASE_URL',
     'EVAL_AGENT_CONFIG',
+    'EVAL_JUDGE_PROMPT',
   ]) {
     delete process.env[key];
   }
@@ -89,6 +90,29 @@ describe('agui provider LLM judge', () => {
       passed: true,
       dimensions: { script: 90 },
       reason: 'ok',
+    });
+  });
+
+  it('EVAL_JUDGE_PROMPT 覆盖内置系统提示词', async () => {
+    process.env.JUDGE_API_BASE_URL = 'https://judge.local/v1';
+    process.env.JUDGE_API_KEY = 'sk-test';
+    process.env.JUDGE_MODEL = 'judge-model';
+    process.env.EVAL_JUDGE_PROMPT = '你是自定义评审员，只输出 JSON。';
+
+    const fetchMock = stubFetch(
+      JSON.stringify({ choices: [{ message: { content: '{"score": 90}' } }] }),
+    );
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    const [, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(String(judgeInit.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    expect(body.messages[0]).toEqual({
+      role: 'system',
+      content: '你是自定义评审员，只输出 JSON。',
     });
   });
 

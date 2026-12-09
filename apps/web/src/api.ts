@@ -7,6 +7,8 @@ import type {
   CaseItem,
   CreateRunInput,
   HealthResponse,
+  JudgePromptSettings,
+  JudgePromptSettingsInput,
   MetaResponse,
   Paginated,
   Run,
@@ -98,6 +100,15 @@ export const api = {
     }),
   deleteAgent: (id: string) =>
     request<{ id: string }>(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  judgeSettings: () => request<JudgePromptSettings>('/api/settings/judge'),
+  saveJudgeSettings: (input: JudgePromptSettingsInput) =>
+    request<JudgePromptSettings>('/api/settings/judge', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetJudgeSettings: () =>
+    request<JudgePromptSettings>('/api/settings/judge', { method: 'DELETE' }),
 
   cases: (params: { page?: number; pageSize?: number; suite?: string } = {}) => {
     const query = new URLSearchParams();

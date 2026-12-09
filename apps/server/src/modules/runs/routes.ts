@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { CreateRunInputSchema, SetRunVerdictInputSchema } from '@testagent/shared';
+import type { AgentConfig } from '@testagent/shared';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { validation } from '../../errors.js';
 import { ok } from '../../http.js';
@@ -48,6 +49,16 @@ export function registerRunRoutes(app: FastifyInstance): void {
       throw validation(`agentId 必填：评测类型 ${input.type} 需要选择 Agent`);
     }
 
+    let agentConfig: AgentConfig | undefined;
+    if (suite) {
+      const agent = await getAgent(app.db, input.agentId as string);
+      agentConfig = (agent.config ?? {}) as AgentConfig;
+      // 单轮 LLM 的配置与执行链路待定，先拒绝发起，避免生成必然失败的运行
+      if (agentConfig.kind === 'llm') {
+        throw validation('单轮 LLM Agent 暂不支持评测');
+      }
+    }
+
     const runInput: RunCreateInput = {
       type: input.type,
       note: input.note,
@@ -56,14 +67,13 @@ export function registerRunRoutes(app: FastifyInstance): void {
       repeat: input.repeat,
     };
     const row = await createRun(app.db, randomUUID(), runInput);
-    if (suite) {
+    if (suite && agentConfig) {
       // 提前生成配置校验用例/Agent 有效性；失败会在执行阶段再次落库失败状态
-      const agent = await getAgent(app.db, input.agentId as string);
       try {
         await buildPromptfooConfig(app.db, {
           suite,
           caseIds: input.caseIds,
-          agentConfig: (agent.config ?? {}) as never,
+          agentConfig,
         });
       } catch {
         // 不重复抛错，交由 runner 落失败状态

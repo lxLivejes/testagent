@@ -145,6 +145,29 @@ describe('Promptfoo Runner', () => {
     expect(logWrite).toBeDefined();
   });
 
+  it('运行开始时把已保存的 judge 提示词注入子进程', async () => {
+    const prompt = '自定义 judge 规则';
+    const { db, store } = makeStore();
+    store.settings = [
+      { key: 'judge.prompt', value: { systemPrompt: prompt }, updated_at: new Date() },
+    ];
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-judge-prompt'));
+    runner.submit('run-judge-prompt');
+    expect(await waitForStatus(db, 'run-judge-prompt')).toBe('succeeded');
+
+    // fake promptfoo 只输出提示词字节数，避免测试日志里出现完整提示词
+    const marker = `judge prompt bytes=${Buffer.byteLength(prompt, 'utf8')}`;
+    const logged = () =>
+      store.writes.some(
+        (write) =>
+          /run_logs/.test(write.sql) &&
+          write.parameters.some((param) => String(param).includes(marker)),
+      );
+    await waitFor(logged);
+    expect(logged()).toBe(true);
+  });
+
   it('断言失败：有失败用例时状态为 failed 且错误说明条数', async () => {
     const FAIL_RESULT = {
       summary: { total: 3, passed: 2, failed: 1, errors: 0, passRate: 2 / 3 },

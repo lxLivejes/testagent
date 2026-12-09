@@ -160,6 +160,30 @@ describe('运行接口契约（fake db）', () => {
     expect(res.json().error).toBe('NOT_FOUND');
   });
 
+  it('单轮 LLM Agent 暂不支持发起评测', async () => {
+    store.agents.push({
+      id: 'agent-llm',
+      name: '单轮 LLM',
+      config: { kind: 'llm' },
+      created_at: new Date(),
+      updated_at: new Date(),
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/runs',
+      payload: {
+        type: 'promptfoo',
+        agentId: 'agent-llm',
+        note: '',
+        repeat: 1,
+        caseIds: ['smoke-1'],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('VALIDATION_ERROR');
+    expect(res.json().message).toContain('单轮 LLM');
+  });
+
   it('配置读取不存在运行返回 NOT_FOUND', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/runs/not-exist/config' });
     expect(res.statusCode).toBe(404);

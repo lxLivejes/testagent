@@ -409,10 +409,13 @@ export default function RunsPage() {
   );
   const selectedTypeKind = (meta.data?.types ?? []).find((type) => type.id === selectedType)?.kind;
   const isPromptfoo = selectedTypeKind === 'promptfoo';
-  // 催收话术 suite 只接受 AG-UI Agent，避免选出必然失败的组合
+  // 催收话术 suite 只接受 AG-UI Agent，避免选出必然失败的组合；单轮 LLM 配置待定，暂不参与评测
   const isAguiSuite = selectedType === 'collection-agent';
   const agentOptions = (agents.data ?? [])
-    .filter((agent) => !isAguiSuite || agent.config.response.format === 'agui')
+    .filter(
+      (agent) =>
+        agent.config.kind !== 'llm' && (!isAguiSuite || agent.config.response.format === 'agui'),
+    )
     .map((agent) => ({ value: agent.id, label: agent.name }));
   const agentRequired = () => ({
     required: isPromptfoo,
