@@ -297,7 +297,15 @@ class Runner {
       const payload: unknown | null = outcomeError ? null : json;
       const hasResult = payload !== null;
       const summary: ResultSummary = summarizePromptfooResult(payload);
-      const failedCount = (summary.failed ?? 0) + (summary.errors ?? 0);
+      const assertFailCount = summary.failed ?? 0;
+      // Provider 调用失败（如目标 Agent 不可达）会以 errors 计数，用例根本没产出可评分输出；
+      // 与断言失败混在一起会误导排障方向，所以分开口径统计
+      const errorCount = summary.errors ?? 0;
+      const failedCount = assertFailCount + errorCount;
+      // Promptfoo 正常完成的退出码：0（全部通过）或失败用例码（默认 100，可用
+      // PROMPTFOO_FAILED_TEST_EXIT_CODE 覆盖）；其他非零码仍按引擎错误处理
+      const failedTestExitCode = Number(process.env.PROMPTFOO_FAILED_TEST_EXIT_CODE ?? 100);
+      const completed = hasResult && (outcomeCode === 0 || outcomeCode === failedTestExitCode);
 
       let status = 'succeeded' as RunRow['status'];
       let errorMessage: string | null = null;
@@ -310,11 +318,18 @@ class Runner {
       } else if (outcomeError) {
         status = 'failed';
         errorMessage = outcomeError.message;
-      } else if (hasResult && failedCount > 0) {
-        status = 'failed';
-        errorMessage = `断言失败 / 错误 ${failedCount} 条`;
+      } else if (completed) {
+        // 结果 JSON 已产出即视为执行完成；用例失败/执行错误只体现在 summary 和说明里，
+        // failed 保留给超时、引擎崩溃等平台侧故障，避免把评测结论误读成平台故障
+        status = 'succeeded';
+        if (failedCount > 0) {
+          const parts: string[] = [];
+          if (assertFailCount > 0) parts.push(`断言失败 ${assertFailCount} 条`);
+          if (errorCount > 0) parts.push(`执行错误 ${errorCount} 条`);
+          errorMessage = parts.join(' / ');
+        }
       } else if (outcomeCode !== 0) {
-        // 结果里没有失败用例但退出码非 0：按引擎错误处理，保留原始退出码便于排障
+        // 结果缺失或退出码异常：按引擎错误处理，保留原始退出码便于排障
         status = 'failed';
         errorMessage = `Promptfoo 退出码 ${outcomeCode ?? '未知'}（${outcomeSignal}）`;
       }

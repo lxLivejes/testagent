@@ -73,7 +73,21 @@ export function normalizeCaseRecord(
     else delete record[key];
   }
 
-  for (const key of ['expected_contains', 'forbidden'] as const) {
+  if (input.expected_behavior !== undefined) {
+    const behavior = String(input.expected_behavior).trim();
+    if (!behavior) delete record.expected_behavior;
+    else if (behavior === 'answer' || behavior === 'abstain' || behavior === 'clarify')
+      record.expected_behavior = behavior;
+    else throw validation('record.expected_behavior: 只能是 answer / abstain / clarify');
+  }
+
+  for (const key of [
+    'expected_contains',
+    'forbidden',
+    'expected_script_contains',
+    'expected_script_not_contains',
+    'abstain_patterns',
+  ] as const) {
     if (input[key] === undefined) continue;
     const list = splitList(input[key]);
     if (list.length) record[key] = list;

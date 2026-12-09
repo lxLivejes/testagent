@@ -44,6 +44,32 @@ describe('用例 record 归一化', () => {
     expect(() => normalizeCaseRecord('smoke', { id: 'bad id', query: 'q' })).toThrow('record.id');
   });
 
+  it('归一化预期行为与话术包含/拒答关键词', () => {
+    const record = normalizeCaseRecord('collection-agent', {
+      id: 'c6',
+      query: 'q',
+      expected_behavior: ' abstain ',
+      expected_script_contains: '逾期, 还款',
+      expected_script_not_contains: ['已立案'],
+      abstain_patterns: '未找到，无法',
+    });
+
+    expect(record.expected_behavior).toBe('abstain');
+    expect(record.expected_script_contains).toEqual(['逾期', '还款']);
+    expect(record.expected_script_not_contains).toEqual(['已立案']);
+    expect(record.abstain_patterns).toEqual(['未找到', '无法']);
+  });
+
+  it('expected_behavior 只接受 answer / abstain / clarify', () => {
+    expect(() =>
+      normalizeCaseRecord('collection-agent', {
+        id: 'c7',
+        query: 'q',
+        expected_behavior: 'unknown',
+      }),
+    ).toThrow('expected_behavior');
+  });
+
   it('expected_tool_args / expected_facts 做类型校验', () => {
     expect(() =>
       normalizeCaseRecord('collection-agent', {

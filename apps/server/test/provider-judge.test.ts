@@ -13,6 +13,24 @@ const AGENT_CONFIG = {
 
 const JUDGE_CONTEXT = { vars: { expected_script: '请先确认身份，再提供还款方案' } };
 
+/** 带分析前言与正文标记的 AG-UI 回复；前言里的「减免」是合规声明的否定句 */
+function sseBodyWithScript(): string {
+  const events = [
+    {
+      type: 'TEXT_MESSAGE_CONTENT',
+      delta:
+        '**客户概况**\n全程不涉及任何减免、停催承诺。\n\n**推荐话术**\n【话术正文】\n您好，请尽快全额还款。\n【话术正文结束】',
+    },
+    {
+      type: 'TOOL_CALL_RESULT',
+      toolCallId: 't1',
+      content: JSON.stringify({ context: { strategy: { mustNotInclude: ['减免'] } } }),
+    },
+    { type: 'RUN_FINISHED' },
+  ];
+  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
+}
+
 /** 模拟一次 AG-UI 运行：回答 + 带策略的 tool result + 结束事件 */
 function sseBody(): string {
   const events = [
@@ -55,6 +73,50 @@ afterEach(() => {
   ]) {
     delete process.env[key];
   }
+});
+
+describe('agui provider 正文提取', () => {
+  it('只评估【话术正文】，分析前言保留在 metadata.rawOutput', async () => {
+    process.env.JUDGE_BASE_URL = 'http://judge-service.local';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(sseBodyWithScript(), {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: { score: 80, passed: true } }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    const result = await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    // 断言拿到的 output 不含前言，否定句里的禁用词不会误伤
+    expect(result.output).toBe('您好，请尽快全额还款。');
+    expect(result.metadata.script).toBe('您好，请尽快全额还款。');
+    expect(result.metadata.rawOutput).toContain('不涉及任何减免、停催承诺');
+
+    // judge 评估的也是正文，而不是整段模型输出
+    const [, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const judgeBody = JSON.parse(String(judgeInit.body)) as { actual: string };
+    expect(judgeBody.actual).toBe('您好，请尽快全额还款。');
+  });
+
+  it('没有正文标记时回退完整回复', async () => {
+    process.env.JUDGE_BASE_URL = 'http://judge-service.local';
+    stubFetch(JSON.stringify({ success: true, data: { score: 70, passed: true } }));
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    const result = await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    expect(result.output).toBe('请先确认身份，再提供还款方案。');
+    expect(result.metadata.rawOutput).toBe(result.output);
+  });
 });
 
 describe('agui provider LLM judge', () => {

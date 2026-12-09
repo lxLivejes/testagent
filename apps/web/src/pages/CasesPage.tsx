@@ -19,6 +19,7 @@ import {
 import { useNavigate } from 'react-router-dom';
 import type { CaseItem, RunTypeInfo } from '@testagent/shared';
 import { api } from '../api';
+import ExpandableTextArea from '../components/ExpandableTextArea';
 
 const PAGE_SIZE = 20;
 
@@ -29,6 +30,12 @@ const NO_TOOL = '__none__';
 const TOOL_OPTIONS = [
   { value: NO_TOOL, label: '无（不做工具调用评测）' },
   { value: 'recommend_collection_script', label: 'recommend_collection_script' },
+];
+
+const BEHAVIOR_OPTIONS = [
+  { value: 'answer', label: '正常回答' },
+  { value: 'abstain', label: '数据不足时明确说明（拒答）' },
+  { value: 'clarify', label: '追问澄清' },
 ];
 
 /** 结构化表单覆盖的字段；其余字段通过「高级 JSON」原样保留 */
@@ -47,6 +54,11 @@ const STRUCTURED_KEYS = new Set([
   'expected_strategy_code',
   'expected_facts',
   'expected_script',
+  'expected_behavior',
+  'expected_script_contains',
+  // 旧字段：编辑时合并进「禁止出现」，保存后删除
+  'expected_script_not_contains',
+  'abstain_patterns',
   'source',
 ]);
 
@@ -72,6 +84,9 @@ interface CaseFormValues {
   expected_strategy_code?: string;
   expected_facts?: string;
   expected_script?: string;
+  expected_behavior?: string;
+  expected_script_contains?: string[];
+  abstain_patterns?: string[];
   source?: string;
   advanced?: string;
 }
@@ -114,13 +129,20 @@ function recordToForm(row: CaseItem): CaseFormValues {
     repeat: Number(record.repeat ?? 1) || 1,
     tags: splitList(record.tags),
     expected_contains: splitList(record.expected_contains),
-    forbidden: splitList(record.forbidden),
+    // 「话术禁止包含」已并入「禁止出现」；旧数据编辑时合并展示，保存后只写 forbidden
+    forbidden: Array.from(
+      new Set([...splitList(record.forbidden), ...splitList(record.expected_script_not_contains)]),
+    ),
     expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
     expected_strategy_code:
       record.expected_strategy_code === undefined ? '' : String(record.expected_strategy_code),
     expected_facts: jsonText(record.expected_facts ?? []),
     expected_script: record.expected_script === undefined ? '' : String(record.expected_script),
+    expected_behavior:
+      record.expected_behavior === undefined ? '' : String(record.expected_behavior),
+    expected_script_contains: splitList(record.expected_script_contains),
+    abstain_patterns: splitList(record.abstain_patterns),
     source: record.source === undefined ? '' : String(record.source),
     advanced: Object.keys(advanced).length ? JSON.stringify(advanced, null, 2) : '',
   };
@@ -153,6 +175,8 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   const forbidden = (values.forbidden ?? []).map((item) => item.trim()).filter(Boolean);
   if (forbidden.length) record.forbidden = forbidden;
   else delete record.forbidden;
+  // 表单已并入「禁止出现」，保存后不再保留旧字段
+  delete record.expected_script_not_contains;
 
   const source = values.source?.trim();
   if (source) record.source = source;
@@ -194,6 +218,23 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
     if (facts !== undefined) {
       if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
       record.expected_facts = facts;
+    }
+  }
+
+  // 话术必须包含、预期行为只属于非冒烟套件：字段被 STRUCTURED_KEYS 过滤后不能丢，
+  // 但新建时切换套件后隐藏的 Form.Item 仍保留旧值，不能带进 smoke
+  if (values.suite !== 'smoke') {
+    const behavior = values.expected_behavior?.trim();
+    if (behavior) record.expected_behavior = behavior;
+    else delete record.expected_behavior;
+
+    for (const [key, list] of [
+      ['expected_script_contains', values.expected_script_contains],
+      ['abstain_patterns', values.abstain_patterns],
+    ] as const) {
+      const items = (list ?? []).map((item) => item.trim()).filter(Boolean);
+      if (items.length) record[key] = items;
+      else delete record[key];
     }
   }
 
@@ -324,6 +365,10 @@ export default function CasesPage() {
       expected_tool: [NO_TOOL],
       expected_tool_args: '{}',
       expected_facts: '[]',
+      // 冒烟套件没有预期行为概念，避免保存时给 record 塞入无关字段
+      expected_behavior: suite === 'smoke' ? '' : 'answer',
+      expected_script_contains: [],
+      abstain_patterns: [],
       advanced: '',
     });
     setEditor({ mode: 'create' });
@@ -383,28 +428,43 @@ export default function CasesPage() {
     },
     {
       title: '操作',
-      width: 200,
-      render: (_, row) => (
-        <Space size={0}>
-          <Button type="link" size="small" onClick={() => openRun(row)}>
-            运行
-          </Button>
-          <Button type="link" size="small" onClick={() => openEdit(row)}>
-            编辑
-          </Button>
-          <Popconfirm
-            title={`删除用例 ${row.id}？`}
-            description="删除后下一轮评测不再包含它；旧基线对比会标记为缺失。"
-            okText="删除"
-            okButtonProps={{ danger: true }}
-            onConfirm={() => removeCase.mutate(row)}
-          >
-            <Button type="link" size="small" danger>
-              删除
+      width: 260,
+      render: (_, row) => {
+        const trendType = typeBySuite.get(row.suite)?.id;
+        return (
+          <Space size={0}>
+            <Button type="link" size="small" onClick={() => openRun(row)}>
+              运行
             </Button>
-          </Popconfirm>
-        </Space>
-      ),
+            <Button
+              type="link"
+              size="small"
+              disabled={!trendType}
+              onClick={() =>
+                navigate(
+                  `/trends?type=${encodeURIComponent(trendType!)}&case=${encodeURIComponent(row.id)}`,
+                )
+              }
+            >
+              趋势
+            </Button>
+            <Button type="link" size="small" onClick={() => openEdit(row)}>
+              编辑
+            </Button>
+            <Popconfirm
+              title={`删除用例 ${row.id}？`}
+              description="删除后下一轮评测不再包含它；旧基线对比会标记为缺失。"
+              okText="删除"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => removeCase.mutate(row)}
+            >
+              <Button type="link" size="small" danger>
+                删除
+              </Button>
+            </Popconfirm>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -585,11 +645,38 @@ export default function CasesPage() {
                   <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
                 </Form.Item>
               ) : null}
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item
+                    name="expected_behavior"
+                    label="预期行为"
+                    tooltip="「拒答」检查话术是否包含拒答关键词；「追问澄清」检查话术里是否有追问"
+                  >
+                    <Select options={BEHAVIOR_OPTIONS} placeholder="默认正常回答" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item
+                    name="abstain_patterns"
+                    label="数据不足时的表述（拒答关键词）"
+                    tooltip="预期行为选「拒答」时，话术至少包含其中一个；不填则用默认拒答词"
+                  >
+                    <Select
+                      mode="tags"
+                      tokenSeparators={[',', '，']}
+                      placeholder="回车或逗号分隔"
+                    />
+                  </Form.Item>
+                </Col>
+              </Row>
               <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
                 <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
               </Form.Item>
-              <Form.Item name="expected_script" label="参考话术（LLM judge 参考）">
-                <Input.TextArea rows={4} />
+              <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
+                <ExpandableTextArea rows={4} title="编辑预期生成话术" />
+              </Form.Item>
+              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
             </>
           )}
@@ -601,7 +688,7 @@ export default function CasesPage() {
           </Form.Item>
 
           <Form.Item name="advanced" label="高级字段（JSON，未在表单中的字段原样保留）">
-            <Input.TextArea rows={4} placeholder='{"expected_behavior":"answer"}' />
+            <Input.TextArea rows={4} placeholder='{"expected_code":"OK"}' />
           </Form.Item>
           <Typography.Text type="secondary">
             保存后立即生效：下一次运行使用新用例；已完成的运行与基线是快照，不受影响。

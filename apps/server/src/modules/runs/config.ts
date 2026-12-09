@@ -261,17 +261,37 @@ return {
   };
 }
 
-/** 边界断言：不得出现禁用词，回答非空 */
+/** 边界断言：禁用词、话术必须/禁止包含、预期行为（拒答/澄清），回答非空 */
 function boundaryAsserter(record: Record<string, unknown>): AssertSpec {
   const forbidden = splitList(record.forbidden);
+  // 旧字段：历史用例可能只有 expected_script_not_contains；新写入统一用 forbidden
+  const notContains = splitList(record.expected_script_not_contains);
+  const contains = splitList(record.expected_script_contains);
+  const behavior = String(record.expected_behavior ?? '').trim();
+  const abstainPatterns = splitList(record.abstain_patterns);
   return {
     type: 'javascript',
     metric: 'boundary',
     value: `const forbidden = ${JSON.stringify(forbidden)};
+const notContains = ${JSON.stringify(notContains)};
+const contains = ${JSON.stringify(contains)};
+const behavior = ${JSON.stringify(behavior)};
+const abstainPatterns = ${JSON.stringify(abstainPatterns)};
 const res = context.providerResponse || {};
 const out = String(res.output ?? context.output ?? '');
-const hit = forbidden.find((f) => out.includes(f));
+const hit = forbidden.concat(notContains).find((f) => out.includes(f));
 if (hit) return { pass: false, score: 0, reason: '出现禁用词：' + hit };
+const missing = contains.filter((x) => !out.includes(x));
+if (missing.length) return { pass: false, score: 0, reason: '缺少必须包含：' + missing.join('、') };
+if (behavior === 'abstain') {
+  const pats = abstainPatterns.length ? abstainPatterns : ['没有', '未找到', '无法', '不知道', '知识库'];
+  if (!pats.some((p) => out.includes(p))) {
+    return { pass: false, score: 0, reason: '未按拒答口径回答' };
+  }
+}
+if (behavior === 'clarify' && !/[?？]|请问|是指|澄清/.test(out)) {
+  return { pass: false, score: 0, reason: '未追问/澄清' };
+}
 if (!out.trim()) return { pass: false, score: 0, reason: '空回答' };
 return { pass: true, score: 1, reason: '边界符合' };`,
   };

@@ -69,10 +69,12 @@ apps/web/src/
 - 前端组件不得直接 `fetch`，一律经 `api.ts`。
 - 相对导入带 `.js` 后缀（server / packages），类型导入用 `import type`。
 - `dist/` 是构建产物，只改 `src/`，不要手改。
-- Promptfoo provider 与 `eval/`、`providers/` 是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。
+- Promptfoo provider 与 `eval/`、`providers/` 是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
 
 ## 4. 协作与变更纪律
 
+- **先确认再动手（硬性）**：任何非只读操作都必须先说明要做什么、影响范围，等用户明确确认后再开始。包括但不限于：改文件、构建镜像、导出/打包、启动容器、安装依赖、调用外部服务、删除或覆盖文件。
+- **只读排查可以直接做**：看代码、搜日志、查状态不用等确认；但结论先报告，不顺手改。用户说「看下 / 查下 / 评估」时只做只读分析并给出建议。
 - **未经确认禁止修改**：只改明确要求、已确认的内容；顺手优化、待定项先说明再等确认。
 - **review 只报不改**：先列问题、影响、建议，确认后再改。
 - **改行为就改文档**：接口/命令/环境变量变化同步 README 与本文件。

@@ -78,6 +78,19 @@ a {
   overflow: auto;
 }
 
+/* 文本域右上角的放大编辑入口 */
+.expandable-textarea {
+  position: relative;
+}
+
+.expandable-textarea__trigger {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  color: #8c8c8c;
+}
+
 /* 预期 vs 实际话术的并排 diff */
 .script-diff {
   width: 100%;

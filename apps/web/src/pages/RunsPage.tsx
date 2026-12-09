@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
@@ -26,16 +26,26 @@ import type {
 } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
+import PaginationBar from '../components/PaginationBar';
 import ScriptDiff from '../components/ScriptDiff';
 
-const statusColor: Record<string, string> = {
-  queued: 'default',
-  running: 'processing',
-  succeeded: 'success',
-  failed: 'error',
-  cancelled: 'warning',
-  interrupted: 'warning',
+/** 运行状态的中文展示与颜色；接口/数据库仍使用英文状态值 */
+const statusMeta: Record<string, { label: string; color: string }> = {
+  queued: { label: '等待执行', color: 'default' },
+  running: { label: '执行中', color: 'processing' },
+  succeeded: { label: '执行完成', color: 'success' },
+  failed: { label: '执行失败', color: 'error' },
+  cancelled: { label: '已取消', color: 'warning' },
+  interrupted: { label: '执行异常', color: 'warning' },
 };
+
+function statusLabel(status: string): string {
+  return statusMeta[status]?.label ?? status;
+}
+
+function statusColor(status: string): string {
+  return statusMeta[status]?.color ?? 'default';
+}
 
 const diffStatusColor: Record<BaselineDiffStatus, string> = {
   regressed: 'error',
@@ -174,6 +184,7 @@ export default function RunsPage() {
   const [form] = Form.useForm<CreateValues>();
   const selectedType = Form.useWatch('type', form);
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
   const [status, setStatus] = useState<string | undefined>();
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -183,26 +194,14 @@ export default function RunsPage() {
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
   const runs = useQuery({
-    queryKey: ['runs', page, status],
-    queryFn: () => api.runs({ page, pageSize: 20, status }),
+    queryKey: ['runs', page, pageSize, status],
+    queryFn: () => api.runs({ page, pageSize, status }),
     refetchInterval: 3000,
   });
   const detail = useQuery({
     queryKey: ['run', selectedId],
     queryFn: () => api.run(selectedId!),
     enabled: Boolean(selectedId),
-    refetchInterval: 2000,
-  });
-  const log = useQuery({
-    queryKey: ['run-log', selectedId],
-    queryFn: () => api.runLog(selectedId!),
-    enabled: Boolean(selectedId),
-    refetchInterval: 2000,
-  });
-  const config = useQuery({
-    queryKey: ['run-config', selectedId],
-    queryFn: () => api.runConfig(selectedId!),
-    enabled: Boolean(selectedId && detail.data?.engine === 'promptfoo'),
     refetchInterval: 2000,
   });
   const analysis = useQuery({
@@ -238,7 +237,6 @@ export default function RunsPage() {
       message.success('已取消运行');
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
       void queryClient.invalidateQueries({ queryKey: ['run', selectedId] });
-      void queryClient.invalidateQueries({ queryKey: ['run-config', selectedId] });
     },
     onError: (error: Error) => message.error(error.message),
   });
@@ -277,7 +275,7 @@ export default function RunsPage() {
     {
       title: '状态',
       dataIndex: 'status',
-      render: (value: string) => <Tag color={statusColor[value] ?? 'default'}>{value}</Tag>,
+      render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
     },
     {
       title: '通过/失败',
@@ -305,46 +303,93 @@ export default function RunsPage() {
     },
   ];
 
-  const analysisColumns: TableProps<RunAnalysisCase>['columns'] = [
-    { title: '用例', dataIndex: 'id', ellipsis: true },
-    { title: '级别', dataIndex: 'severity', width: 60 },
+  /** 多次执行的用例直接平铺每次执行；单次执行仍保留用例汇总行 */
+  type AnalysisRow =
+    | { kind: 'case'; key: string; caseItem: RunAnalysisCase }
+    | {
+        kind: 'attempt';
+        key: string;
+        caseItem: RunAnalysisCase;
+        attempt: RunAnalysisAttempt;
+        verdict: RunCaseVerdict | null;
+        actualScript: string;
+      };
+
+  const analysisColumns: TableProps<AnalysisRow>['columns'] = [
     {
-      title: '断言 passK',
-      dataIndex: 'passK',
-      width: 90,
-      render: (value: boolean) => (
-        <Tag color={value ? 'success' : 'error'}>{value ? '是' : '否'}</Tag>
-      ),
+      title: '用例',
+      width: 180,
+      ellipsis: true,
+      render: (_value: unknown, row: AnalysisRow) => row.caseItem.id,
     },
     {
-      title: '断言通过率',
-      dataIndex: 'passRate',
-      width: 95,
-      render: (value: number) => formatPassRate(value),
+      title: '级别',
+      width: 56,
+      render: (_value: unknown, row: AnalysisRow) => row.caseItem.severity,
+    },
+    {
+      title: '执行',
+      width: 72,
+      render: (_value: unknown, row: AnalysisRow) =>
+        row.kind === 'attempt' ? `第 ${row.attempt.index + 1} 次` : `${row.caseItem.runs} 次`,
+    },
+    {
+      title: '结果',
+      width: 76,
+      render: (_value: unknown, row: AnalysisRow) => {
+        if (row.kind === 'attempt') {
+          return row.attempt.success ? (
+            <Tag color="success">通过</Tag>
+          ) : row.attempt.error ? (
+            <Tag color="warning">错误</Tag>
+          ) : (
+            <Tag color="error">失败</Tag>
+          );
+        }
+        // 单次执行时 passK 等价于本次通过/失败，不再单独占一列
+        return row.caseItem.passK ? <Tag color="success">通过</Tag> : <Tag color="error">失败</Tag>;
+      },
     },
     {
       title: '分数',
-      dataIndex: 'score',
-      width: 70,
-      render: (value: number | null, row: RunAnalysisCase) =>
-        value === null || value === undefined ? (
-          '-'
-        ) : (
+      width: 72,
+      render: (_value: unknown, row: AnalysisRow) => {
+        const value = row.kind === 'attempt' ? row.attempt.score : row.caseItem.score;
+        if (value === null || value === undefined) return '-';
+        return row.kind === 'case' ? (
           <Typography.Link
-            onClick={() => setScoreCase(row)}
+            onClick={() => setScoreCase(row.caseItem)}
             title="查看得分计算"
             style={{ textDecoration: 'underline', textUnderlineOffset: 2 }}
           >
             {formatPoints(value)}
           </Typography.Link>
-        ),
+        ) : (
+          formatPoints(value)
+        );
+      },
     },
     {
       title: '人工判定',
-      dataIndex: 'verdicts',
-      width: 150,
-      render: (value: RunAnalysisCase['verdicts'] | undefined, row: RunAnalysisCase) => {
-        const verdicts = value ?? [];
+      width: 120,
+      render: (_value: unknown, row: AnalysisRow) => {
+        if (row.kind === 'attempt') {
+          return (
+            <Space size={4}>
+              {row.verdict === 'pass' ? (
+                <Tag color="success">通过</Tag>
+              ) : row.verdict === 'fail' ? (
+                <Tag color="error">失败</Tag>
+              ) : (
+                <Tag>未判定</Tag>
+              )}
+              <Typography.Link onClick={() => setJudgeCaseId(row.caseItem.id)}>
+                判定
+              </Typography.Link>
+            </Space>
+          );
+        }
+        const verdicts = row.caseItem.verdicts ?? [];
         const passed = verdicts.filter((item) => item === 'pass').length;
         const failed = verdicts.filter((item) => item === 'fail').length;
         const judged = passed + failed;
@@ -354,7 +399,7 @@ export default function RunsPage() {
             {passed ? <Tag color="success">通过 {passed}</Tag> : null}
             {failed ? <Tag color="error">失败 {failed}</Tag> : null}
             {!judged ? <Tag>待判定</Tag> : pending ? <Tag>待判 {pending}</Tag> : null}
-            <Typography.Link onClick={() => setJudgeCaseId(row.id)}>
+            <Typography.Link onClick={() => setJudgeCaseId(row.caseItem.id)}>
               {judged ? '改判' : '判定'}
             </Typography.Link>
           </Space>
@@ -362,9 +407,28 @@ export default function RunsPage() {
       },
     },
     {
+      title: '实际输出',
+      width: 170,
+      render: (_value: unknown, row: AnalysisRow) =>
+        row.kind === 'attempt' ? (
+          <Typography.Text
+            ellipsis={{ tooltip: row.actualScript || '-' }}
+            style={{ maxWidth: 150 }}
+          >
+            {row.actualScript || '-'}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+    {
       title: '原因',
-      dataIndex: 'reasons',
-      render: (_value: string[], row: RunAnalysisCase) => caseReasonText(row),
+      width: 300,
+      render: (_value: unknown, row: AnalysisRow) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
+          {row.kind === 'attempt' ? attemptReasonText(row.attempt) : caseReasonText(row.caseItem)}
+        </div>
+      ),
     },
   ];
 
@@ -424,72 +488,6 @@ export default function RunsPage() {
       reason: metricReasons?.[metric]?.join('；') || '-',
     }));
 
-  /** 逐次行：把用例级的判定与实际输出按 index 挂到每次执行上 */
-  interface AttemptView extends RunAnalysisAttempt {
-    verdict: RunCaseVerdict | null;
-    actualScript: string;
-  }
-
-  const attemptColumns = (caseId: string): TableProps<AttemptView>['columns'] => [
-    {
-      title: '执行',
-      dataIndex: 'index',
-      width: 80,
-      render: (value: number) => `第 ${value + 1} 次`,
-    },
-    {
-      title: '结果',
-      dataIndex: 'success',
-      width: 80,
-      render: (value: boolean, row: AttemptView) =>
-        value ? (
-          <Tag color="success">通过</Tag>
-        ) : row.error ? (
-          <Tag color="warning">错误</Tag>
-        ) : (
-          <Tag color="error">失败</Tag>
-        ),
-    },
-    {
-      title: '本次得分',
-      dataIndex: 'score',
-      width: 90,
-      render: (value: number | null) => formatPoints(value),
-    },
-    {
-      title: '人工判定',
-      dataIndex: 'verdict',
-      width: 110,
-      render: (value: RunCaseVerdict | null) => (
-        <Space size={4}>
-          {value === 'pass' ? (
-            <Tag color="success">通过</Tag>
-          ) : value === 'fail' ? (
-            <Tag color="error">失败</Tag>
-          ) : (
-            <Tag>未判定</Tag>
-          )}
-          <Typography.Link onClick={() => setJudgeCaseId(caseId)}>判定</Typography.Link>
-        </Space>
-      ),
-    },
-    {
-      title: '实际输出',
-      dataIndex: 'actualScript',
-      width: 220,
-      render: (value: string) => (
-        <Typography.Text ellipsis={{ tooltip: value || '-' }} style={{ maxWidth: 200 }}>
-          {value || '-'}
-        </Typography.Text>
-      ),
-    },
-    {
-      title: '原因',
-      dataIndex: 'reasons',
-      render: (_value: string[], row: AttemptView) => attemptReasonText(row),
-    },
-  ];
-
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
     (type) => ({ value: type.id, label: type.label }),
   );
@@ -520,25 +518,27 @@ export default function RunsPage() {
       ? (analysisData.analysis.cases.find((item) => item.id === judgeCaseId) ?? null)
       : null;
 
-  // 执行多次的用例默认展开逐次明细；只在用例/执行次数变化时重置，保留手动收起
-  const expandedSignature = analysisData
-    ? analysisData.analysis.cases.map((item) => `${item.id}:${item.attempts.length}`).join('|')
-    : '';
-  const expandedApplied = useRef('');
-  const [expandedCases, setExpandedCases] = useState<string[]>([]);
-  useEffect(() => {
-    if (!analysisData || expandedApplied.current === expandedSignature) return;
-    expandedApplied.current = expandedSignature;
-    setExpandedCases(
-      analysisData.analysis.cases.filter((item) => item.attempts.length > 1).map((item) => item.id),
-    );
-  }, [analysisData, expandedSignature]);
+  // 多次执行直接平铺每次执行，不再展示汇总行；单次执行保留用例行
+  const analysisRows: AnalysisRow[] = analysisData
+    ? analysisData.analysis.cases.flatMap((caseItem): AnalysisRow[] =>
+        caseItem.attempts.length > 1
+          ? caseItem.attempts.map((attempt) => ({
+              kind: 'attempt' as const,
+              key: `${caseItem.id}:${attempt.index}`,
+              caseItem,
+              attempt,
+              verdict: caseItem.verdicts[attempt.index] ?? null,
+              actualScript: caseItem.actualScripts[attempt.index] ?? '',
+            }))
+          : [{ kind: 'case' as const, key: caseItem.id, caseItem }],
+      )
+    : [];
 
   return (
     <>
       <div className="page-head">
         <Typography.Title level={4} style={{ margin: 0 }}>
-          运行中心
+          执行记录
         </Typography.Title>
         <Space>
           <Select
@@ -550,9 +550,11 @@ export default function RunsPage() {
               setStatus(value);
               setPage(1);
             }}
-            options={Object.keys(statusColor).map((value) => ({ value, label: value }))}
+            options={Object.entries(statusMeta).map(([value, meta]) => ({
+              value,
+              label: meta.label,
+            }))}
           />
-          <Button onClick={() => void runs.refetch()}>刷新</Button>
           <Button type="primary" onClick={() => setCreateOpen(true)}>
             发起评测
           </Button>
@@ -564,12 +566,16 @@ export default function RunsPage() {
         loading={runs.isLoading}
         columns={columns}
         dataSource={runs.data?.items ?? []}
-        pagination={{
-          current: page,
-          pageSize: 20,
-          total: runs.data?.total ?? 0,
-          onChange: setPage,
-          showSizeChanger: false,
+        pagination={false}
+      />
+      <PaginationBar
+        page={page}
+        pageSize={pageSize}
+        pageSizes={[10, 20, 50, 100]}
+        total={runs.data?.total ?? 0}
+        onChange={(nextPage, nextPageSize) => {
+          setPage(nextPage);
+          setPageSize(nextPageSize);
         }}
       />
 
@@ -624,10 +630,8 @@ export default function RunsPage() {
           setSelectedId(null);
           setScoreCase(null);
           setJudgeCaseId(null);
-          setExpandedCases([]);
-          expandedApplied.current = '';
         }}
-        width={900}
+        width={1100}
         title={`运行详情 ${detail.data ? formatRunNumber(detail.data.seq) : ''}`}
         extra={
           active && detail.data ? (
@@ -646,7 +650,7 @@ export default function RunsPage() {
         ) : (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             <Space wrap>
-              <Tag color={statusColor[detail.data.status] ?? 'default'}>{detail.data.status}</Tag>
+              <Tag color={statusColor(detail.data.status)}>{statusLabel(detail.data.status)}</Tag>
               <span>{detail.data.type}</span>
               <span>创建于 {new Date(detail.data.createdAt).toLocaleString('zh-CN')}</span>
             </Space>
@@ -696,45 +700,30 @@ export default function RunsPage() {
                     ；用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均
                   </Typography.Text>
                 ) : null}
-                <Table<RunAnalysisCase>
+                <Table<AnalysisRow>
                   size="small"
-                  rowKey="id"
+                  tableLayout="fixed"
+                  rowKey={(row) => row.key}
                   columns={analysisColumns}
-                  dataSource={analysisData.analysis.cases}
+                  dataSource={analysisRows}
                   pagination={false}
                   expandable={{
-                    expandedRowKeys: expandedCases,
-                    onExpandedRowsChange: (keys) => setExpandedCases(keys.map(String)),
+                    // 维度明细跟随行：单次执行看用例维度，多次执行看该次的维度
                     expandedRowRender: (row) => {
                       const weights = analysisData.analysis.quality.weights;
-                      const attemptRows: AttemptView[] = row.attempts.map((attempt) => ({
-                        ...attempt,
-                        verdict: row.verdicts[attempt.index] ?? null,
-                        actualScript: row.actualScripts[attempt.index] ?? '',
-                      }));
+                      const metrics =
+                        row.kind === 'attempt' ? row.attempt.metrics : row.caseItem.metrics;
+                      const reasons =
+                        row.kind === 'attempt'
+                          ? row.attempt.metricReasons
+                          : row.caseItem.metricReasons;
                       return (
-                        <Table<AttemptView>
+                        <Table<MetricDetail>
                           size="small"
-                          rowKey={(attempt) => `${row.id}:${attempt.index}`}
-                          columns={attemptColumns(row.id)}
-                          dataSource={attemptRows}
+                          rowKey="metric"
+                          columns={metricColumns}
+                          dataSource={metricRows(metrics, reasons, weights)}
                           pagination={false}
-                          expandable={{
-                            // 维度明细按「本次执行」展开，而不是 N 次平均
-                            expandedRowRender: (attempt) => (
-                              <Table<MetricDetail>
-                                size="small"
-                                rowKey="metric"
-                                columns={metricColumns}
-                                dataSource={metricRows(
-                                  attempt.metrics,
-                                  attempt.metricReasons,
-                                  weights,
-                                )}
-                                pagination={false}
-                              />
-                            ),
-                          }}
                         />
                       );
                     },
@@ -821,6 +810,11 @@ export default function RunsPage() {
                         {
                           title: '原因',
                           dataIndex: 'reason',
+                          render: (value: string) => (
+                            <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                              {value}
+                            </div>
+                          ),
                         },
                       ]}
                       summary={() => (
@@ -937,25 +931,6 @@ export default function RunsPage() {
                 </Space>
               )}
             </Modal>
-            {config.isLoading || !config.data ? (
-              <Typography.Text>加载生成配置…</Typography.Text>
-            ) : (
-              <Space>
-                <Typography.Text>生成配置（不含密钥）：</Typography.Text>
-                <Button type="link" onClick={() => config.refetch()}>
-                  刷新
-                </Button>
-                <a href={`/api/runs/${encodeURIComponent(selectedId!)}/config`}>查看生成配置</a>
-                <a
-                  href={`/api/runs/${encodeURIComponent(selectedId!)}/result`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  查看原始结果
-                </a>
-              </Space>
-            )}
-            <div className="log-view">{log.data || '暂无日志'}</div>
           </Space>
         )}
       </Drawer>

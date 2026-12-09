@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Card, Empty, Select, Space, Typography } from 'antd';
+import { Card, Empty, Select, Space, Tag, Typography } from 'antd';
 import * as echarts from 'echarts';
+import { useSearchParams } from 'react-router-dom';
 import type { TrendCaseMeta, TrendPoint } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
@@ -74,15 +75,21 @@ function scoreOf(result: { score: number | null }): number | null {
 }
 
 export default function TrendsPage() {
+  // 评测集「趋势」入口通过 query 带入评测类型与用例 id，落地即定位到该用例
+  const [searchParams] = useSearchParams();
+  const queryType = searchParams.get('type') ?? undefined;
+  const queryCase = searchParams.get('case') ?? undefined;
   const [days, setDays] = useState(30);
   // 趋势只按质量分；默认选有质量分的 collection-agent，避免首屏空白
-  const [type, setType] = useState<string | undefined>('collection-agent');
-  const [selectedCase, setSelectedCase] = useState<string | undefined>();
+  const [type, setType] = useState<string | undefined>(queryType ?? 'collection-agent');
+  const [selectedCase, setSelectedCase] = useState<string | undefined>(queryCase);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const trends = useQuery({
     queryKey: ['trends', days, type],
     queryFn: () => api.trends({ days, type }),
+    // 从评测集进入时只关心当前用例，不再拉 suite 总览
+    enabled: !queryCase,
     refetchInterval: 30000,
   });
 
@@ -277,28 +284,34 @@ export default function TrendsPage() {
 
   const caseHeight = 300;
   const { containerRef: caseRef } = useEchart(caseOption, Boolean(selectedMeta));
+  const scopedCase = Boolean(queryCase);
+  const typeLabel = meta.data?.types.find((item) => item.id === type)?.label ?? type;
 
   return (
     <>
       <div className="page-head">
         <Typography.Title level={4} style={{ margin: 0 }}>
-          趋势
+          {scopedCase ? '用例趋势' : '趋势'}
         </Typography.Title>
         <Space wrap>
-          <Select
-            allowClear
-            placeholder="全部评测类型（仅总览）"
-            style={{ width: 220 }}
-            value={type}
-            onChange={(value: string | undefined) => {
-              setType(value);
-              setSelectedCase(undefined);
-            }}
-            options={(meta.data?.types ?? []).map((item) => ({
-              value: item.id,
-              label: item.label,
-            }))}
-          />
+          {scopedCase ? (
+            <Tag>{typeLabel}</Tag>
+          ) : (
+            <Select
+              allowClear
+              placeholder="全部评测类型（仅总览）"
+              style={{ width: 220 }}
+              value={type}
+              onChange={(value: string | undefined) => {
+                setType(value);
+                setSelectedCase(undefined);
+              }}
+              options={(meta.data?.types ?? []).map((item) => ({
+                value: item.id,
+                label: item.label,
+              }))}
+            />
+          )}
           <Select
             style={{ width: 140 }}
             value={days}
@@ -307,63 +320,92 @@ export default function TrendsPage() {
           />
         </Space>
       </div>
-      <Card size="small">
-        {hasData ? (
-          <>
-            <div ref={overviewRef} style={{ width: '100%', height: 460 }} />
-            <Typography.Text type="secondary">
-              趋势只展示质量分；菱形标记为部分用例运行，分数只代表选中的用例，不能与整 suite
-              运行直接比较。
-            </Typography.Text>
-          </>
-        ) : (
-          <Empty description="暂无质量分趋势：collection-agent 完成一次评测后自动记录得分" />
-        )}
-      </Card>
-      <Card size="small" style={{ marginTop: 16 }}>
-        <Space wrap style={{ marginBottom: 12 }}>
-          <Typography.Text strong>用例热力图（质量分）</Typography.Text>
-          <Select
-            showSearch
-            allowClear
-            optionFilterProp="label"
-            placeholder="查看用例趋势"
-            style={{ width: 260 }}
-            value={selectedCase}
-            onChange={(value: string | undefined) => setSelectedCase(value)}
-            options={caseMeta.map((item) => ({ value: item.id, label: item.description }))}
-          />
-        </Space>
-        {hasCases ? (
-          <>
-            <div ref={heatRef} style={{ width: '100%', height: heatHeight }} />
-            <Typography.Text type="secondary">
-              点击热力图查看单用例趋势；空白表示该次运行未包含该用例（部分用例运行或历史运行无逐用例摘要）。
-            </Typography.Text>
-          </>
-        ) : (
-          <Empty
-            description={
-              suite
-                ? '暂无用例维度数据：完成一次评测后自动记录逐用例摘要（历史运行不含该数据）'
-                : '选择一种评测类型查看用例热力图'
-            }
-          />
-        )}
-      </Card>
-      {selectedMeta ? (
-        <Card size="small" style={{ marginTop: 16 }}>
-          <Space wrap style={{ marginBottom: 12 }}>
-            <Typography.Text strong>
-              用例趋势：{selectedMeta.description}
-              <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
-                {selectedMeta.id} · {selectedMeta.severity}
+      {scopedCase ? (
+        <Card size="small">
+          {selectedMeta ? (
+            <>
+              <Space wrap style={{ marginBottom: 12 }}>
+                <Typography.Text strong>{selectedMeta.description}</Typography.Text>
+                <Typography.Text type="secondary">
+                  {selectedMeta.id} · {selectedMeta.severity}
+                </Typography.Text>
+              </Space>
+              <div ref={caseRef} style={{ width: '100%', height: 360 }} />
+              <Typography.Text type="secondary">
+                当前视图只展示该用例的质量分走势；菱形标记为部分用例运行。
               </Typography.Text>
-            </Typography.Text>
-          </Space>
-          <div ref={caseRef} style={{ width: '100%', height: caseHeight }} />
+            </>
+          ) : (
+            <Empty
+              description={
+                !suite || caseTrends.isPending
+                  ? '正在加载用例趋势…'
+                  : '该用例暂无趋势数据：完成一次包含它的评测后自动记录'
+              }
+            />
+          )}
         </Card>
-      ) : null}
+      ) : (
+        <>
+          <Card size="small">
+            {hasData ? (
+              <>
+                <div ref={overviewRef} style={{ width: '100%', height: 460 }} />
+                <Typography.Text type="secondary">
+                  趋势只展示质量分；菱形标记为部分用例运行，分数只代表选中的用例，不能与整 suite
+                  运行直接比较。
+                </Typography.Text>
+              </>
+            ) : (
+              <Empty description="暂无质量分趋势：collection-agent 完成一次评测后自动记录得分" />
+            )}
+          </Card>
+          <Card size="small" style={{ marginTop: 16 }}>
+            <Space wrap style={{ marginBottom: 12 }}>
+              <Typography.Text strong>用例热力图（质量分）</Typography.Text>
+              <Select
+                showSearch
+                allowClear
+                optionFilterProp="label"
+                placeholder="查看用例趋势"
+                style={{ width: 260 }}
+                value={selectedCase}
+                onChange={(value: string | undefined) => setSelectedCase(value)}
+                options={caseMeta.map((item) => ({ value: item.id, label: item.description }))}
+              />
+            </Space>
+            {hasCases ? (
+              <>
+                <div ref={heatRef} style={{ width: '100%', height: heatHeight }} />
+                <Typography.Text type="secondary">
+                  点击热力图查看单用例趋势；空白表示该次运行未包含该用例（部分用例运行或历史运行无逐用例摘要）。
+                </Typography.Text>
+              </>
+            ) : (
+              <Empty
+                description={
+                  suite
+                    ? '暂无用例维度数据：完成一次评测后自动记录逐用例摘要（历史运行不含该数据）'
+                    : '选择一种评测类型查看用例热力图'
+                }
+              />
+            )}
+          </Card>
+          {selectedMeta ? (
+            <Card size="small" style={{ marginTop: 16 }}>
+              <Space wrap style={{ marginBottom: 12 }}>
+                <Typography.Text strong>
+                  用例趋势：{selectedMeta.description}
+                  <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                    {selectedMeta.id} · {selectedMeta.severity}
+                  </Typography.Text>
+                </Typography.Text>
+              </Space>
+              <div ref={caseRef} style={{ width: '100%', height: caseHeight }} />
+            </Card>
+          ) : null}
+        </>
+      )}
     </>
   );
 }

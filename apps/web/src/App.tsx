@@ -9,8 +9,7 @@ import TrendsPage from './pages/TrendsPage';
 const { Sider, Header, Content } = Layout;
 
 const navItems = [
-  { key: '/runs', label: '运行中心' },
-  { key: '/trends', label: '趋势' },
+  { key: '/runs', label: '执行记录' },
   { key: '/cases', label: '评测集' },
   { key: '/settings', label: '配置' },
   { key: '/baselines', label: '基线' },

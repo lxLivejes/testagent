@@ -169,7 +169,7 @@ describe('Promptfoo Runner', () => {
     expect(logged()).toBe(true);
   });
 
-  it('断言失败：有失败用例时状态为 failed 且错误说明条数', async () => {
+  it('断言失败：运行仍为执行完成，失败条数写入说明与 summary', async () => {
     const FAIL_RESULT = {
       summary: { total: 3, passed: 2, failed: 1, errors: 0, passRate: 2 / 3 },
       stats: { successes: 2, failures: 1, errors: 0 },
@@ -185,18 +185,43 @@ describe('Promptfoo Runner', () => {
     store.runs.push(makeRunRow('run-fail'));
     runner.submit('run-fail');
     const status = await waitForStatus(db, 'run-fail');
-    expect(status).toBe('failed');
+    expect(status).toBe('succeeded');
 
     const finished = await db
       .selectFrom('runs')
       .selectAll()
       .where('id', '=', 'run-fail')
       .executeTakeFirst();
-    expect(finished?.error).toContain('断言失败 / 错误 1 条');
+    expect(finished?.error).toBe('断言失败 1 条');
     expect(finished?.summary?.failed).toBe(1);
   });
 
-  it('退出码 100（有用例失败）：仍解析结果，按断言失败落库并保留汇总', async () => {
+  it('Provider 执行错误：运行仍为执行完成，说明里区分于断言失败', async () => {
+    // 目标 Agent 不可达时 promptfoo 记为 errors，用例没有产出可评分输出
+    const ERROR_RESULT = {
+      summary: { total: 1, passed: 0, failed: 0, errors: 1, passRate: 0 },
+      stats: { successes: 0, failures: 0, errors: 1 },
+      results: [{ id: '1', success: false, error: 'TypeError: fetch failed' }],
+    };
+    process.env.FAKE_PROMPTFOO_EXIT_CODE = '100';
+    process.env.FAKE_PROMPTFOO_RESULT = JSON.stringify(ERROR_RESULT);
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-provider-error'));
+    runner.submit('run-provider-error');
+    const status = await waitForStatus(db, 'run-provider-error');
+    expect(status).toBe('succeeded');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-provider-error')
+      .executeTakeFirst();
+    expect(finished?.error).toBe('执行错误 1 条');
+    expect(finished?.summary).toMatchObject({ total: 1, passed: 0, failed: 0, errors: 1 });
+  });
+
+  it('退出码 100（有用例失败）：按执行完成落库并保留汇总', async () => {
     // Promptfoo 在有用例失败时会以 100 退出，结果 JSON 仍完整；
     // 不能按「引擎崩溃」处理，否则 summary / analysis 全部丢失。
     const FAIL_RESULT = {
@@ -215,7 +240,7 @@ describe('Promptfoo Runner', () => {
     store.runs.push(makeRunRow('run-exit-100'));
     runner.submit('run-exit-100');
     const status = await waitForStatus(db, 'run-exit-100');
-    expect(status).toBe('failed');
+    expect(status).toBe('succeeded');
 
     const finished = await db
       .selectFrom('runs')
@@ -223,7 +248,7 @@ describe('Promptfoo Runner', () => {
       .where('id', '=', 'run-exit-100')
       .executeTakeFirst();
     expect(finished?.exit_code).toBe(100);
-    expect(finished?.error).toBe('断言失败 / 错误 1 条');
+    expect(finished?.error).toBe('断言失败 1 条');
     expect(finished?.summary).toMatchObject({ total: 3, passed: 2, failed: 1, errors: 0 });
     // 结果文件可解析，分析摘要也要落库（趋势与用例维度依赖它）
     expect(finished?.analysis).not.toBeNull();
@@ -373,6 +398,41 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('suite: "collection-agent"');
     expect(m.suiteForType('collection-agent')).toBe('collection-agent');
     expect(m.suiteForType('promptfoo')).toBe('smoke');
+  });
+
+  it('话术必须包含、预期行为与拒答关键词写入 boundary 断言，旧禁止包含字段兼容', async () => {
+    const { db } = makeStore([
+      {
+        suite: 'collection-agent',
+        id: 'col-boundary',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          id: 'col-boundary',
+          query: '客户 C1020 数据不足时怎么回复',
+          expected_behavior: 'abstain',
+          abstain_patterns: ['未找到', '无法'],
+          expected_script_contains: ['请核对身份'],
+          expected_script_not_contains: ['已立案'],
+          forbidden: ['涉嫌骗贷'],
+        },
+      },
+    ]);
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'agui' as const, timeoutMs: 180000 },
+      auth: { type: 'none' as const },
+    };
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig });
+
+    expect(built.text).toContain('metric: boundary');
+    expect(built.text).toContain('const behavior = "abstain"');
+    expect(built.text).toContain('const contains = ["请核对身份"]');
+    expect(built.text).toContain('const notContains = ["已立案"]');
+    expect(built.text).toContain('const abstainPatterns = ["未找到","无法"]');
+    expect(built.text).toContain('缺少必须包含');
+    expect(built.text).toContain('未按拒答口径回答');
   });
 
   it('用例不设预期工具时不生成 tool 断言（选「无」即不做工具调用评测）', async () => {

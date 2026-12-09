@@ -10,7 +10,7 @@
 |---|---|
 | 评测执行 | P0 真实评测链路已实现：Promptfoo 子进程执行 + 运行配置生成 + 结果解析/状态落库，fake 测试覆盖成功/断言失败/非零退出/取消/超时/缺二进制；真实 Agent/真实 Promptfoo 的端到端联调（M2）待做 |
 | 数据 | `agents / runs / cases / baselines / run_results / run_configs / run_logs` 已建表；`cases` 由 `eval/cases/smoke.yaml` + `npm run db:seed` 写入 smoke suite（3 条） |
-| 前端 | 运行中心可发起 promptfoo 评测（选 Agent，必选）；运行详情展示汇总/日志，有「查看生成配置」入口 |
+| 前端 | 执行记录可发起 promptfoo 评测（选 Agent，必选）；运行详情展示汇总/日志，有「查看生成配置」入口 |
 | 可靠性 | 单进程内存队列、单并发、取消走进程组终止（SIGTERM + 5s SIGKILL）；日志攒批写入；运行状态机 queued→running→succeeded/failed/cancelled |
 | 工程 | Vitest（18 个单测/契约测试）、ESLint、Prettier、GitHub Actions、多阶段 Dockerfile、compose（app + db）、Promptfoo providers、迁移 002 |
 
@@ -123,12 +123,11 @@
   - `summary = { total, passed, failed, errors, passRate }`
   - P0 不计算加权分数（`score` 留空，P1 接入）。
   - 原始结果写入 `run_results.result`（JSONB）。
-- 状态规则沿用旧平台语义：
-  - `exitCode !== 0` 或子进程错误 → `failed`；
-  - 用例 `failed + errors > 0` → `failed`（`error` 说明失败条数）；
-  - 其余 → `succeeded`；
+- 状态规则（运行状态表示平台侧执行结果，评测结论看 summary）：
+  - 结果 JSON 已产出（退出码 0 或失败用例码，默认 100，可用 `PROMPTFOO_FAILED_TEST_EXIT_CODE` 覆盖）→ `succeeded`；
+    用例 `failed / errors` 只写入 `summary`，`error` 说明为 `断言失败 N 条 / 执行错误 M 条`；
+  - 超时、子进程错误、结果缺失或异常退出码 → `failed`；
   - 用户取消 → `cancelled`。
-  > 该语义在 P1 可重新评估（“执行完成但有失败用例”是否单独状态）。
 - 新增迁移 `002_promptfoo_runs.sql`：
   ```sql
   alter table runs add column exit_code integer;
@@ -217,7 +216,7 @@
 ### 4.6 待确认决策
 
 1. **P0 首个 suite**：建议 `smoke`（确定性断言、无 LLM judge），collection-agent 放 P1。若必须首版评催收，需要同时接入 Demo/LLM judge，工期 +2–3 人日。
-2. **运行状态语义**：沿用旧平台“有用例失败即 `failed`”，还是改为“执行完成即 `succeeded`，失败数只体现在 summary”。建议 P0 沿用旧语义，减少产品认知变化。
+2. **运行状态语义**：已确认改为“执行完成即 `succeeded`，失败数只体现在 summary”；`failed` 仅表示超时、引擎崩溃等平台侧故障。
 3. **Promptfoo 安装方式**：建议镜像内全局固定版本；开发机用同一版本或 `npx --yes promptfoo@<pin>`。
 4. **Agent 默认值**：P0 要求显式选择 Agent；是否保留 `.env` 默认 Agent（`__env__`）由产品确认。
 

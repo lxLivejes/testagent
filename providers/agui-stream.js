@@ -24,6 +24,21 @@ function parseBlock(block) {
   return { event, data: parsed };
 }
 
+const SCRIPT_START = '【话术正文】';
+const SCRIPT_END = '【话术正文结束】';
+
+/**
+ * AG-UI 回复是整段文本（模型分析前言 + 话术）。评测对象是模型最终回复的正文，
+ * 因此取 【话术正文】…【话术正文结束】 之间的内容；无标记的 Agent 回退原文。
+ * 与 apps/server/src/modules/runs/analysis.ts 的 extractScriptText 保持同一口径。
+ */
+function extractScriptText(value) {
+  const raw = String(value || '').trim();
+  const start = raw.indexOf(SCRIPT_START);
+  const end = raw.indexOf(SCRIPT_END);
+  return start >= 0 && end > start ? raw.slice(start + SCRIPT_START.length, end).trim() : raw;
+}
+
 /** 默认 judge 提示词；运行配置页保存的自定义值经 EVAL_JUDGE_PROMPT 注入覆盖 */
 const JUDGE_SYSTEM_PROMPT = `你是 Agent 回复质量的评审员。输入包含 expected_script（期望话术）、actual（实际回复）和 strategy（产品策略），请对实际回复打分（0-100）：
 - script：与期望话术的语义一致性；
@@ -240,6 +255,10 @@ module.exports = class AguiStreamProvider {
       }
     }
 
+    // 评测对象是模型最终回复的正文：去掉分析前言，完整原文另存 metadata.rawOutput
+    const rawAnswer = answer;
+    const script = extractScriptText(answer);
+
     const toolCalls = Array.from(calls.values()).map((call) => {
       let args = call.args;
       try {
@@ -278,7 +297,7 @@ module.exports = class AguiStreamProvider {
               apiKey: judgeApiKey,
               model: judgeModel,
               expected,
-              actual: answer,
+              actual: script,
               strategy,
               timeoutMs: judgeTimeoutMs,
             });
@@ -288,7 +307,7 @@ module.exports = class AguiStreamProvider {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 expected,
-                actual: answer,
+                actual: script,
                 strategy,
               }),
               signal: AbortSignal.timeout(judgeTimeoutMs),
@@ -306,9 +325,11 @@ module.exports = class AguiStreamProvider {
     }
 
     return {
-      output: answer,
+      output: script,
       metadata: {
         protocol: 'agui',
+        script,
+        rawOutput: rawAnswer,
         toolCalls,
         toolResults,
         steps,
