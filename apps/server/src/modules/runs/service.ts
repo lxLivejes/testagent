@@ -157,6 +157,18 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
 
   // 部分用例运行（caseIds 少于 suite 全量）不做 missing 对比，避免误报缺失
   const suiteCases = suite ? await listSuiteCases(db, suite) : [];
+  // 旧运行的结果里没有 expected_script 变量，回退到用例库当前配置，保证「话术对比」可用
+  if (suiteCases.length) {
+    const expectedById = new Map(
+      suiteCases.map((item) => [
+        item.id,
+        typeof item.record.expected_script === 'string' ? item.record.expected_script.trim() : '',
+      ]),
+    );
+    for (const item of analysis.cases) {
+      if (!item.expectedScript) item.expectedScript = expectedById.get(item.id) || null;
+    }
+  }
   const caseIds = Array.isArray(run.case_ids) ? (run.case_ids as string[]) : [];
   const partial = caseIds.length > 0 && suiteCases.length > 0 && caseIds.length < suiteCases.length;
 

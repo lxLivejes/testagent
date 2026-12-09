@@ -9,6 +9,8 @@ interface RowOptions {
   judgeError?: string;
   severity?: string;
   failureReason?: string;
+  expectedScript?: string;
+  output?: string;
 }
 
 function makeRow(options: RowOptions): Record<string, unknown> {
@@ -30,10 +32,10 @@ function makeRow(options: RowOptions): Record<string, unknown> {
         tags: ['collection-agent', 'fraud'],
         severity: options.severity ?? 'P0',
       },
-      vars: {},
+      vars: options.expectedScript ? { expected_script: options.expectedScript } : {},
     },
     response: {
-      output: '话术正文',
+      output: options.output ?? '话术正文',
       metadata: options.judgeError
         ? { judge: { error: options.judgeError } }
         : { judge: { score: 90 } },
@@ -79,6 +81,27 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.summary.passKRate).toBe(1);
     expect(analysis.summary.weightedPassKRate).toBe(1);
     expect(analysis.summary.citationAccuracy).toBe(1);
+  });
+
+  it('提取预期话术与每次运行的实际话术，供并排对比', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        expectedScript: '预期第一句。预期第二句。',
+        output: '**报告**\n【话术正文】实际第一句。实际第二句。【话术正文结束】\n**结尾**',
+      }),
+      makeRow({
+        id: 'col-1',
+        expectedScript: '预期第一句。预期第二句。',
+        output: '实际第三次。',
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    expect(analysis.cases[0]?.expectedScript).toBe('预期第一句。预期第二句。');
+    // AG-UI 输出里的 Markdown 包装应被剥离，repeat 的每次输出按顺序保留
+    expect(analysis.cases[0]?.actualScripts).toEqual(['实际第一句。实际第二句。', '实际第三次。']);
   });
 
   it('judge 失败时跳过 reference 并重新归一化权重', () => {

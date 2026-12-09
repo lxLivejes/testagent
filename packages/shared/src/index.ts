@@ -183,6 +183,10 @@ export interface RunAnalysisCase {
   description: string;
   tags: string[];
   severity: string;
+  /** 用例配置的预期生成话术（催收 suite 才有） */
+  expectedScript: string | null;
+  /** 每次运行提取的实际生成话术，按运行顺序 */
+  actualScripts: string[];
   runs: number;
   passed: number;
   failed: number;

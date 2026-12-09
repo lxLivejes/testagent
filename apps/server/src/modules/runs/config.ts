@@ -385,7 +385,8 @@ function buildCollectionTest(c: CaseRecord): RenderedTest {
       tags: listOf(record.tags),
       severity: String(record.severity ?? '') || undefined,
     },
-    vars: { query },
+    // expected_script 既供 provider 的 LLM judge 当参考，也用于结果页「预期 vs 实际」对比
+    vars: { query, expected_script: String(record.expected_script ?? '') },
     asserts,
   };
 }

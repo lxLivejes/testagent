@@ -66,3 +66,53 @@ a {
   line-height: 1.6;
   white-space: pre-wrap;
 }
+
+/* 得分计算公式块（对齐旧项目 eval-external/web/style.css 的 .cell） */
+.cell {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+/* 预期 vs 实际话术的并排 diff */
+.script-diff {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.script-diff th {
+  padding: 6px 10px;
+  text-align: left;
+  font-weight: 600;
+  background: #fafafa;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.script-diff td {
+  padding: 5px 10px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border-bottom: 1px solid #f5f5f5;
+}
+
+.script-diff .diff-del {
+  background: #fff1f0;
+  color: #a8071a;
+}
+
+.script-diff .diff-ins {
+  background: #f6ffed;
+  color: #237804;
+}
+
+.script-diff .diff-empty {
+  background: #fafafa;
+}

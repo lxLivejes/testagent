@@ -18,6 +18,7 @@ import {
 } from 'antd';
 import type { BaselineDiff, BaselineDiffStatus, Run, RunAnalysisCase } from '@testagent/shared';
 import { api } from '../api';
+import ScriptDiff from '../components/ScriptDiff';
 
 const statusColor: Record<string, string> = {
   queued: 'default',
@@ -50,6 +51,79 @@ function formatScore(value: number | null | undefined): string {
   return value === null || value === undefined ? '-' : String(Math.round(value));
 }
 
+/** 0–100 分值保留一位小数，与旧项目 eval-external/web/run.js 的 fmtPoints 一致 */
+function formatPoints(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '-';
+  const numeric = Number(value);
+  return Number.isFinite(numeric) ? (Math.round(numeric * 10) / 10).toFixed(1) : '-';
+}
+
+/** 质量维度中文说明，沿用旧项目 web/metric-labels.js */
+const METRIC_LABELS: Record<string, string> = {
+  tool: '工具调用：是否调用推荐工具、参数是否正确（5 分）',
+  facts: '实际生成话术里必须包含的事实',
+  completeness: '事实覆盖率',
+  citation: '出处 / 引用',
+  boundary: '实际生成话术的禁用词 / 数据不足时明确说明 / 空回答',
+  retrieval: '查客户、客群标签、画像、策略是否取对',
+  match: '返回码、模板 ID、客群、渠道、策略、是否回退',
+  variables: '天数、金额、违约次数、承诺句是否逐项一致',
+  compliance: '话术必须包含的事实/渠道动作，以及脚本长度',
+  strategy: '施压点、还款引导、必须包含、禁止包含是否满足策略配置',
+  reference: 'LLM judge 按预期生成话术打分（0–100）',
+  evidence: '检索证据',
+  filters: '过滤条件',
+};
+
+function metricLabel(name: string): string {
+  return METRIC_LABELS[name] ? `${name} · ${METRIC_LABELS[name]}` : name;
+}
+
+interface ScoreBreakdownRow {
+  name: string;
+  dimension: number | null;
+  weight: number;
+  contribution: number | null;
+}
+
+/** 复刻旧项目 openScoreBreakdown：按存在的维度重新归一化后计算 0–100 总分 */
+function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, number>) {
+  const names = Object.keys(weights);
+  const available = names.filter((name) => {
+    const value = row.metrics[name];
+    return typeof value === 'number' && Number.isFinite(value);
+  });
+  const weightSum = available.reduce((sum, name) => sum + weights[name]!, 0);
+  const weightedSum = available.reduce(
+    (sum, name) => sum + (row.metrics[name] as number) * weights[name]!,
+    0,
+  );
+  const total = weightSum ? (weightedSum / weightSum) * 100 : null;
+  const rows: ScoreBreakdownRow[] = names.map((name) => {
+    const has = available.includes(name);
+    const value = row.metrics[name] as number | null;
+    const weight = weights[name]!;
+    return {
+      name,
+      dimension: has ? (value as number) * 100 : null,
+      weight,
+      contribution: has ? (((value as number) * weight) / weightSum) * 100 : null,
+    };
+  });
+  const terms = available.map(
+    (name) => `${formatPoints((row.metrics[name] as number) * 100)}×${weights[name]!}%`,
+  );
+  let formula: string;
+  if (!terms.length) {
+    formula = '没有可用的维度分';
+  } else if (weightSum === 100) {
+    formula = `${formatPoints(total)} = ${terms.join(' + ')}`;
+  } else {
+    formula = `${formatPoints(total)} = (${terms.join(' + ')}) / ${formatPoints(weightSum)}%`;
+  }
+  return { names, weightSum, total, rows, formula };
+}
+
 interface CreateValues {
   type: string;
   note?: string;
@@ -71,6 +145,8 @@ export default function RunsPage() {
   const [status, setStatus] = useState<string | undefined>();
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
+  const [diffCase, setDiffCase] = useState<RunAnalysisCase | null>(null);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
@@ -197,8 +273,26 @@ export default function RunsPage() {
     {
       title: '分数',
       dataIndex: 'score',
+      width: 70,
+      render: (value: number | null, row: RunAnalysisCase) =>
+        value === null || value === undefined ? (
+          '-'
+        ) : (
+          <Typography.Link
+            onClick={() => setScoreCase(row)}
+            title="查看得分计算"
+            style={{ textDecoration: 'underline', textUnderlineOffset: 2 }}
+          >
+            {formatPoints(value)}
+          </Typography.Link>
+        ),
+    },
+    {
+      title: '话术',
+      dataIndex: 'expectedScript',
       width: 60,
-      render: (value: number | null) => formatScore(value),
+      render: (value: string | null, row: RunAnalysisCase) =>
+        value ? <Typography.Link onClick={() => setDiffCase(row)}>对比</Typography.Link> : '-',
     },
     {
       title: '原因',
@@ -276,6 +370,10 @@ export default function RunsPage() {
 
   const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
   const analysisData = analysis.data?.available ? analysis.data : null;
+  const scoreBreakdown =
+    scoreCase && analysisData
+      ? buildScoreBreakdown(scoreCase, analysisData.analysis.quality.weights)
+      : null;
 
   return (
     <>
@@ -363,7 +461,11 @@ export default function RunsPage() {
 
       <Drawer
         open={Boolean(selectedId)}
-        onClose={() => setSelectedId(null)}
+        onClose={() => {
+          setSelectedId(null);
+          setScoreCase(null);
+          setDiffCase(null);
+        }}
         width={720}
         title={`运行详情 ${selectedId ?? ''}`}
         extra={
@@ -474,6 +576,99 @@ export default function RunsPage() {
                 ) : null}
               </Space>
             ) : null}
+            <Modal
+              title={`得分计算 · ${scoreCase?.id ?? ''}`}
+              open={Boolean(scoreCase)}
+              onCancel={() => setScoreCase(null)}
+              width={720}
+              footer={<Button onClick={() => setScoreCase(null)}>关闭</Button>}
+            >
+              {!scoreBreakdown ? null : scoreBreakdown.names.length === 0 ? (
+                <Typography.Text type="secondary">指标还没加载完，请稍后再试。</Typography.Text>
+              ) : (
+                <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                  <div>
+                    <Typography.Text strong>公式</Typography.Text>
+                    <pre className="cell">{`${scoreCase?.id ?? ''}\n${scoreBreakdown.formula}`}</pre>
+                  </div>
+                  <div>
+                    <Typography.Text strong>明细</Typography.Text>
+                    <Table<ScoreBreakdownRow>
+                      size="small"
+                      rowKey="name"
+                      pagination={false}
+                      dataSource={scoreBreakdown.rows}
+                      columns={[
+                        {
+                          title: '维度',
+                          dataIndex: 'name',
+                          render: (value: string) => metricLabel(value),
+                        },
+                        {
+                          title: '维度得分',
+                          dataIndex: 'dimension',
+                          width: 100,
+                          render: (value: number | null) => formatPoints(value),
+                        },
+                        {
+                          title: '权重',
+                          dataIndex: 'weight',
+                          width: 80,
+                          render: (value: number) => `${value}%`,
+                        },
+                        {
+                          title: '计入总分',
+                          dataIndex: 'contribution',
+                          width: 100,
+                          render: (value: number | null) => formatPoints(value),
+                        },
+                      ]}
+                      summary={() => (
+                        <Table.Summary.Row>
+                          <Table.Summary.Cell index={0}>合计</Table.Summary.Cell>
+                          <Table.Summary.Cell index={1} />
+                          <Table.Summary.Cell index={2}>
+                            {formatPoints(scoreBreakdown.weightSum)}%
+                          </Table.Summary.Cell>
+                          <Table.Summary.Cell index={3}>
+                            {formatPoints(scoreBreakdown.total)}
+                          </Table.Summary.Cell>
+                        </Table.Summary.Row>
+                      )}
+                    />
+                  </div>
+                  {scoreBreakdown.weightSum !== 100 ? (
+                    <Typography.Text type="secondary">
+                      有维度缺失，已按剩余权重归一化。
+                    </Typography.Text>
+                  ) : null}
+                </Space>
+              )}
+            </Modal>
+            <Modal
+              title={`话术对比 · ${diffCase?.id ?? ''}`}
+              open={Boolean(diffCase)}
+              onCancel={() => setDiffCase(null)}
+              width={1080}
+              footer={<Button onClick={() => setDiffCase(null)}>关闭</Button>}
+            >
+              {!diffCase ? null : !diffCase.expectedScript ? (
+                <Typography.Text type="secondary">该用例没有配置预期生成话术。</Typography.Text>
+              ) : diffCase.actualScripts.length === 0 ? (
+                <Typography.Text type="secondary">该运行没有实际生成话术。</Typography.Text>
+              ) : (
+                <Space direction="vertical" style={{ width: '100%' }} size="large">
+                  {diffCase.actualScripts.map((actual, index) => (
+                    <div key={index}>
+                      <div style={{ marginBottom: 8 }}>
+                        <Typography.Text strong>第 {index + 1} 次</Typography.Text>
+                      </div>
+                      <ScriptDiff expected={diffCase.expectedScript!} actual={actual} />
+                    </div>
+                  ))}
+                </Space>
+              )}
+            </Modal>
             {config.isLoading || !config.data ? (
               <Typography.Text>加载生成配置…</Typography.Text>
             ) : (

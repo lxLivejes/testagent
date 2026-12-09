@@ -306,6 +306,8 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('涉嫌骗贷');
     expect(built.text).toContain('context.strategy');
     expect(built.text).toContain('meta.judge');
+    // 预期话术必须进 vars：provider 的 LLM judge 与结果页「话术对比」都依赖它
+    expect(built.text).toContain('expected_script: "请先确认身份，再提供还款方案。"');
     expect(built.text).toContain('metric: tool');
     expect(built.text).toContain('metric: facts');
     expect(built.text).toContain('metric: boundary');

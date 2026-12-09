@@ -100,6 +100,25 @@ function isErrorRow(row: Json): boolean {
   return false;
 }
 
+const SCRIPT_START = '【话术正文】';
+const SCRIPT_END = '【话术正文结束】';
+
+/** AG-UI 输出常带 Markdown 包装，优先取 【话术正文】…【话术正文结束】 之间的内容 */
+function extractScriptText(value: string): string {
+  const raw = value.trim();
+  const start = raw.indexOf(SCRIPT_START);
+  const end = raw.indexOf(SCRIPT_END);
+  return start >= 0 && end > start ? raw.slice(start + SCRIPT_START.length, end).trim() : raw;
+}
+
+/** 实际生成话术：response.output；没有文本输出时回退到 metadata.script（旧版 collection 套件） */
+function actualScriptOf(row: Json): string {
+  const response = isObject(row.response) ? row.response : {};
+  const metadata = isObject(response.metadata) ? response.metadata : {};
+  const output = typeof response.output === 'string' ? extractScriptText(response.output) : '';
+  return output || text(metadata.script).trim();
+}
+
 interface GroupItem {
   id: string;
   description: string;
@@ -107,6 +126,8 @@ interface GroupItem {
   severity: string;
   suite: string;
   caseHash: string;
+  expectedScript: string | null;
+  actualScripts: string[];
   runs: number;
   passed: number;
   failed: number;
@@ -127,6 +148,8 @@ export interface AnalysisCase {
   severity: string;
   suite: string;
   caseHash: string;
+  expectedScript: string | null;
+  actualScripts: string[];
   runs: number;
   passed: number;
   failed: number;
@@ -215,10 +238,13 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
 
   for (const row of rows) {
     const meta = caseMeta(row);
+    const expectedScript = text(meta.vars.expected_script).trim();
     let item = groups.get(meta.id);
     if (!item) {
       item = {
         ...meta,
+        expectedScript: expectedScript || null,
+        actualScripts: [],
         runs: 0,
         passed: 0,
         failed: 0,
@@ -233,8 +259,10 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       };
       groups.set(meta.id, item);
     }
+    if (!item.expectedScript && expectedScript) item.expectedScript = expectedScript;
 
     item.runs += 1;
+    item.actualScripts.push(actualScriptOf(row));
     if (row.success === true) item.passed += 1;
     else if (isErrorRow(row)) item.errors += 1;
     else item.failed += 1;
@@ -295,6 +323,8 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     severity: item.severity,
     suite: item.suite,
     caseHash: item.caseHash,
+    expectedScript: item.expectedScript,
+    actualScripts: item.actualScripts,
     runs: item.runs,
     passed: item.passed,
     failed: item.failed,
