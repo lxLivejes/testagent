@@ -24,6 +24,13 @@ const PAGE_SIZE = 20;
 
 const SEVERITY_OPTIONS = ['P0', 'P1', 'P2', 'P3'].map((value) => ({ value, label: value }));
 
+/** 「无」表示不做工具调用评测：保存时删除 expected_tool / expected_tool_args，不生成 tool 断言 */
+const NO_TOOL = '__none__';
+const TOOL_OPTIONS = [
+  { value: NO_TOOL, label: '无（不做工具调用评测）' },
+  { value: 'recommend_collection_script', label: 'recommend_collection_script' },
+];
+
 /** 结构化表单覆盖的字段；其余字段通过「高级 JSON」原样保留 */
 const STRUCTURED_KEYS = new Set([
   'id',
@@ -59,7 +66,8 @@ interface CaseFormValues {
   tags?: string[];
   expected_contains?: string[];
   forbidden?: string[];
-  expected_tool?: string;
+  /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
+  expected_tool?: string[];
   expected_tool_args?: string;
   expected_strategy_code?: string;
   expected_facts?: string;
@@ -107,7 +115,7 @@ function recordToForm(row: CaseItem): CaseFormValues {
     tags: splitList(record.tags),
     expected_contains: splitList(record.expected_contains),
     forbidden: splitList(record.forbidden),
-    expected_tool: record.expected_tool === undefined ? '' : String(record.expected_tool),
+    expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
     expected_strategy_code:
       record.expected_strategy_code === undefined ? '' : String(record.expected_strategy_code),
@@ -155,9 +163,24 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
     if (contains.length) record.expected_contains = contains;
     else delete record.expected_contains;
   } else {
-    const tool = values.expected_tool?.trim();
-    if (tool) record.expected_tool = tool;
-    else delete record.expected_tool;
+    // maxCount=1 保证最多一个；「无」时不写 expected_tool，运行配置不会生成 tool 断言
+    const tool = (values.expected_tool ?? [])
+      .map((item) => String(item).trim())
+      .find((item) => item && item !== NO_TOOL);
+    if (tool) {
+      record.expected_tool = tool;
+
+      const toolArgs = parseJson(values.expected_tool_args, '工具参数');
+      if (toolArgs !== undefined) {
+        if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+          throw new Error('工具参数必须是 JSON 对象');
+        }
+        record.expected_tool_args = toolArgs;
+      }
+    } else {
+      delete record.expected_tool;
+      delete record.expected_tool_args;
+    }
 
     const strategy = values.expected_strategy_code?.trim();
     if (strategy) record.expected_strategy_code = strategy;
@@ -166,14 +189,6 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
     const script = values.expected_script?.trim();
     if (script) record.expected_script = script;
     else delete record.expected_script;
-
-    const toolArgs = parseJson(values.expected_tool_args, '工具参数');
-    if (toolArgs !== undefined) {
-      if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
-        throw new Error('工具参数必须是 JSON 对象');
-      }
-      record.expected_tool_args = toolArgs;
-    }
 
     const facts = parseJson(values.expected_facts, '预期事实');
     if (facts !== undefined) {
@@ -221,6 +236,8 @@ export default function CasesPage() {
   );
 
   const editorSuite = Form.useWatch('suite', caseForm) ?? editor?.row?.suite ?? 'smoke';
+  const watchedTool = Form.useWatch<string[]>('expected_tool', caseForm);
+  const toolEnabled = (watchedTool ?? []).some((item) => item && item !== NO_TOOL);
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
 
@@ -304,6 +321,7 @@ export default function CasesPage() {
       severity: 'P2',
       repeat: 1,
       tags: [suite],
+      expected_tool: [NO_TOOL],
       expected_tool_args: '{}',
       expected_facts: '[]',
       advanced: '',
@@ -533,8 +551,17 @@ export default function CasesPage() {
             <>
               <Row gutter={16}>
                 <Col span={12}>
-                  <Form.Item name="expected_tool" label="预期工具">
-                    <Input placeholder="例如 recommend_collection_script" />
+                  <Form.Item
+                    name="expected_tool"
+                    label="预期工具"
+                    tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
+                  >
+                    <Select
+                      mode="tags"
+                      maxCount={1}
+                      options={TOOL_OPTIONS}
+                      placeholder="选择或输入工具名；选「无」不做工具调用评测"
+                    />
                   </Form.Item>
                 </Col>
                 <Col span={12}>
@@ -543,9 +570,11 @@ export default function CasesPage() {
                   </Form.Item>
                 </Col>
               </Row>
-              <Form.Item name="expected_tool_args" label="工具参数（JSON）">
-                <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
-              </Form.Item>
+              {toolEnabled ? (
+                <Form.Item name="expected_tool_args" label="工具参数（JSON）">
+                  <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
+                </Form.Item>
+              ) : null}
               <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
                 <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
               </Form.Item>

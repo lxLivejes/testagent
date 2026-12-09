@@ -318,6 +318,35 @@ describe('运行配置生成', () => {
     expect(m.suiteForType('promptfoo')).toBe('smoke');
   });
 
+  it('用例不设预期工具时不生成 tool 断言（选「无」即不做工具调用评测）', async () => {
+    const { db } = makeStore([
+      {
+        suite: 'collection-agent',
+        id: 'col-no-tool',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          id: 'col-no-tool',
+          query: '给客户 C1020 用电话推荐催收话术',
+          expected_facts: [['逾期 27 天']],
+          forbidden: ['涉嫌骗贷'],
+        },
+      },
+    ]);
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'agui' as const, timeoutMs: 180000 },
+      auth: { type: 'none' as const },
+    };
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig });
+
+    expect(built.text).not.toContain('metric: tool');
+    expect(built.text).not.toContain('toolCalls');
+    expect(built.text).toContain('metric: facts');
+    expect(built.text).toContain('metric: boundary');
+  });
+
   it('催收用例需要 AG-UI Agent', async () => {
     const { db } = makeStore([
       {
