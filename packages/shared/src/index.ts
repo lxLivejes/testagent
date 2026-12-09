@@ -147,3 +147,106 @@ export interface BaselineItem {
   record: Record<string, unknown>;
   createdAt: string | null;
 }
+
+/* ── 评分分析 ──────────────────────────────────────────────── */
+
+export interface RunAnalysisSummary {
+  cases: number;
+  runs: number;
+  passedRuns: number;
+  failedRuns: number;
+  errorRuns: number;
+  errorRate: number;
+  passRate: number;
+  passKCount: number;
+  passKRate: number;
+  weightedPassKRate: number;
+  flakyCases: number;
+  flakyRate: number;
+  avgScore: number | null;
+  qualityScore: number | null;
+  score: number | null;
+  latencyP50Ms: number | null;
+  latencyP95Ms: number | null;
+}
+
+export interface RunAnalysisCase {
+  id: string;
+  description: string;
+  tags: string[];
+  severity: string;
+  runs: number;
+  passed: number;
+  failed: number;
+  errors: number;
+  passRate: number;
+  passK: boolean;
+  flaky: boolean;
+  avgScore: number | null;
+  score: number | null;
+  metrics: Record<string, number | null>;
+  reasons: string[];
+}
+
+export interface RunAnalysis {
+  engineVersion: string | null;
+  timestamp: string | null;
+  caseSetHash: string;
+  suite: string;
+  summary: RunAnalysisSummary;
+  quality: {
+    score: number | null;
+    score100: number | null;
+    weights: Record<string, number>;
+    byMetric: Record<string, number | null>;
+    casesScored: number;
+  };
+  cases: RunAnalysisCase[];
+}
+
+export type BaselineDiffStatus =
+  'regressed' | 'fixed' | 'new' | 'missing' | 'samePass' | 'sameFail';
+
+export interface BaselineDiff {
+  id: string;
+  description: string;
+  tags: string[];
+  severity: string;
+  status: BaselineDiffStatus;
+  baselinePassK: boolean | null;
+  currentPassK: boolean | null;
+  baselinePassRate: number | null;
+  currentPassRate: number | null;
+  baselineRuns: number;
+  currentRuns: number;
+}
+
+export interface RunComparison {
+  caseSetChanged: boolean;
+  partial: boolean;
+  qualityDelta: number | null;
+  counts: Record<BaselineDiffStatus, number>;
+  diffs: BaselineDiff[];
+}
+
+export interface BaselineSummary {
+  type: string;
+  runId: string;
+  label: string;
+  createdAt: string;
+  engineVersion: string | null;
+  caseSetHash: string;
+  summary: RunAnalysisSummary;
+}
+
+export interface BaselineSnapshot extends BaselineSummary {
+  agent: { id: string; name: string } | null;
+  cases: Array<Record<string, unknown>>;
+}
+
+export interface RunAnalysisResponse {
+  available: boolean;
+  analysis: RunAnalysis;
+  baseline: BaselineSummary | null;
+  comparison: RunComparison | null;
+}

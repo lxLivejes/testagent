@@ -2,12 +2,14 @@ import type {
   AgentInput,
   AgentPublic,
   BaselineItem,
+  BaselineSnapshot,
   CaseItem,
   CreateRunInput,
   HealthResponse,
   MetaResponse,
   Paginated,
   Run,
+  RunAnalysisResponse,
 } from '@testagent/shared';
 
 type ApiResponse<T> =
@@ -51,6 +53,12 @@ export const api = {
   run: (id: string) => request<Run>(`/api/runs/${encodeURIComponent(id)}`),
   runLog: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/log?tail=2000`),
   runConfig: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/config`),
+  runAnalysis: (id: string) =>
+    request<RunAnalysisResponse>(`/api/runs/${encodeURIComponent(id)}/analysis`),
+  setBaseline: (id: string) =>
+    request<BaselineSnapshot>(`/api/runs/${encodeURIComponent(id)}/baseline`, {
+      method: 'POST',
+    }),
   createRun: (input: CreateRunInput) =>
     request<Run>('/api/runs', { method: 'POST', body: JSON.stringify(input) }),
   cancelRun: (id: string) =>
@@ -81,4 +89,9 @@ export const api = {
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
     return request<Paginated<BaselineItem>>(`/api/baselines?${query.toString()}`);
   },
+  baseline: (type: string) => request<BaselineItem>(`/api/baselines/${encodeURIComponent(type)}`),
+  deleteBaseline: (type: string) =>
+    request<{ type: string }>(`/api/baselines/${encodeURIComponent(type)}`, {
+      method: 'DELETE',
+    }),
 };

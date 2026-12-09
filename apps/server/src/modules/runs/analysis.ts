@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { BaselineDiff, BaselineDiffStatus, RunComparison } from '@testagent/shared';
 
 /**
  * Promptfoo result.json 评分分析（移植自 eval-external/server/analysis.js）。
@@ -545,5 +546,99 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     cases,
     tags,
     severities,
+  };
+}
+
+function stringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((v) => text(v)).filter(Boolean) : [];
+}
+
+function pickScore(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+/** 与基线快照逐条对比：回归 / 修好 / 新增 / 缺失 / 持平 */
+export function compareAnalysis(
+  current: AnalysisResult,
+  baseline: unknown,
+  options: { partial?: boolean } = {},
+): RunComparison | null {
+  if (!isObject(baseline) || !Array.isArray(baseline.cases)) return null;
+
+  const partial = Boolean(options.partial);
+  const baseMap = new Map<string, Json>();
+  for (const item of baseline.cases.filter(isObject)) {
+    const id = text(item.id);
+    if (id) baseMap.set(id, item);
+  }
+  const currentMap = new Map(current.cases.map((item) => [item.id, item]));
+
+  const counts: Record<BaselineDiffStatus, number> = {
+    regressed: 0,
+    fixed: 0,
+    new: 0,
+    missing: 0,
+    samePass: 0,
+    sameFail: 0,
+  };
+  const diffs: BaselineDiff[] = [];
+
+  const toDiff = (
+    id: string,
+    cur: AnalysisCase | undefined,
+    base: Json | undefined,
+    status: BaselineDiffStatus,
+  ): BaselineDiff => ({
+    id,
+    description: cur?.description ?? text(base?.description),
+    tags: cur?.tags ?? stringList(base?.tags),
+    severity: cur?.severity ?? text(base?.severity),
+    status,
+    baselinePassK: base ? Boolean(base.passK) : null,
+    currentPassK: cur ? cur.passK : null,
+    baselinePassRate: base && Number.isFinite(Number(base.passRate)) ? Number(base.passRate) : null,
+    currentPassRate: cur ? cur.passRate : null,
+    baselineRuns: base && Number.isFinite(Number(base.runs)) ? Number(base.runs) : 0,
+    currentRuns: cur ? cur.runs : 0,
+  });
+
+  for (const cur of current.cases) {
+    const base = baseMap.get(cur.id);
+    let status: BaselineDiffStatus;
+    if (!base) status = 'new';
+    else if (base.passK === true && cur.passK === false) status = 'regressed';
+    else if (base.passK === false && cur.passK === true) status = 'fixed';
+    else status = cur.passK ? 'samePass' : 'sameFail';
+
+    counts[status] += 1;
+    if (status === 'regressed' || status === 'fixed' || status === 'new') {
+      diffs.push(toDiff(cur.id, cur, base, status));
+    }
+  }
+
+  if (!partial) {
+    for (const [id, base] of baseMap) {
+      if (currentMap.has(id)) continue;
+      counts.missing += 1;
+      diffs.push(toDiff(id, undefined, base, 'missing'));
+    }
+  }
+
+  const order: Record<string, number> = { regressed: 0, fixed: 1, new: 2, missing: 3 };
+  diffs.sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9) || a.id.localeCompare(b.id));
+
+  const baseSummary = isObject(baseline.summary) ? baseline.summary : {};
+  const baseScore = pickScore(baseSummary.qualityScore) ?? pickScore(baseSummary.avgScore);
+  const currentScore = current.summary.qualityScore ?? current.summary.avgScore;
+  const qualityDelta =
+    baseScore !== null && typeof currentScore === 'number' ? currentScore - baseScore : null;
+  const baseHash = text(baseline.caseSetHash);
+
+  return {
+    caseSetChanged: partial ? false : Boolean(baseHash && baseHash !== current.caseSetHash),
+    partial,
+    qualityDelta,
+    counts,
+    diffs,
   };
 }

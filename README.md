@@ -129,7 +129,8 @@ GET    /api/runs/:id
 POST   /api/runs/:id/cancel
 GET    /api/runs/:id/log?tail=2000
 GET    /api/runs/:id/result
-GET    /api/runs/:id/analysis   维度分 / passK / flaky / 质量分
+GET    /api/runs/:id/analysis   维度分 / passK / flaky / 质量分；有基线时附对比
+POST   /api/runs/:id/baseline   用完整 suite 运行设置/覆盖基线
 DELETE /api/runs/:id
 GET    /api/runs/:id/config     Promptfoo 生成配置（含 prompts/providers/tests，不含密钥）
 
@@ -141,6 +142,8 @@ DELETE /api/agents/:id
 
 GET    /api/cases?page=&pageSize=
 GET    /api/baselines?page=&pageSize=
+GET    /api/baselines/:type
+DELETE /api/baselines/:type
 ```
 
 列表默认每页 20，上限 100。设置 `API_TOKEN` 后，除 `/api/health` 外的接口要求 `Authorization: Bearer <token>`；未配置时本地开发放行。
@@ -154,7 +157,8 @@ GET    /api/baselines?page=&pageSize=
 - **鉴权**：除健康检查外的 API 注册在带 `preHandler` 鉴权的 scope 内，新路由自动受保护。
 - **迁移**：按文件名排序执行，`_migrations` 记录 checksum，应用时加 PostgreSQL advisory lock，多实例同时启动也安全。
 - **Promptfoo 真实评测**：`type=promptfoo`（冒烟）与 `type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。smoke 断言为 contains/forbidden/非空；collection-agent 断言为 tool/facts/boundary/strategy/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`。
-- **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。
+- **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
+- **基线**：`POST /api/runs/:id/baseline` 用完整 suite 运行的结果生成快照（`baselines.type = suite`），重复设置覆盖；部分用例运行不能设基线。`GET/DELETE /api/baselines/:type` 读取/删除。
 - **Demo 执行器**：`type=demo`（回滚/排障），保留占位执行器，不代表真实评测。
 - **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络、Promptfoo 运行器状态机与运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 

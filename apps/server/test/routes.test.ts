@@ -188,6 +188,69 @@ describe('运行接口契约（fake db）', () => {
     expect(res.json().message).toContain('暂无结果');
   });
 
+  it('设置基线并在分析结果中返回对比', async () => {
+    store.runs.push({
+      id: 'run-base',
+      type: 'promptfoo',
+      status: 'succeeded',
+      note: '基线运行',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: [],
+      engine: 'promptfoo',
+      summary: null,
+      error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      started_at: null,
+      finished_at: null,
+    });
+    store.runResults = [
+      {
+        run_id: 'run-base',
+        result: {
+          results: {
+            version: '0.127.0',
+            results: [
+              {
+                success: true,
+                testCase: {
+                  metadata: { id: 'smoke-1', suite: 'smoke', severity: 'P0', tags: ['smoke'] },
+                },
+                gradingResult: {
+                  componentResults: [
+                    { score: 1, assertion: { type: 'javascript', metric: 'contains' } },
+                  ],
+                },
+              },
+            ],
+          },
+        },
+        created_at: new Date(),
+      },
+    ];
+
+    const created = await app.inject({ method: 'POST', url: '/api/runs/run-base/baseline' });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().data.type).toBe('smoke');
+
+    const analysis = await app.inject({ method: 'GET', url: '/api/runs/run-base/analysis' });
+    expect(analysis.statusCode).toBe(200);
+    const data = analysis.json().data;
+    expect(data.available).toBe(true);
+    expect(data.baseline.type).toBe('smoke');
+    expect(data.comparison.counts.samePass).toBe(1);
+
+    const detail = await app.inject({ method: 'GET', url: '/api/baselines/smoke' });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().data.type).toBe('smoke');
+
+    const removed = await app.inject({ method: 'DELETE', url: '/api/baselines/smoke' });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().data.type).toBe('smoke');
+  });
+
   it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/meta' });
     expect(res.statusCode).toBe(200);

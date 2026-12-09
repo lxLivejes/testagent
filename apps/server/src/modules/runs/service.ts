@@ -1,10 +1,11 @@
 import type { Kysely, Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
-import type { Paginated, Run } from '@testagent/shared';
+import type { BaselineSummary, Paginated, Run, RunComparison } from '@testagent/shared';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { conflict, notFound } from '../../errors.js';
-import { analyzePromptfooResult, type AnalysisResult } from './analysis.js';
-import { suiteForType } from './config.js';
+import { getBaseline, toBaselineSummary } from '../baselines/service.js';
+import { analyzePromptfooResult, compareAnalysis, type AnalysisResult } from './analysis.js';
+import { listSuiteCases, suiteForType } from './config.js';
 
 export type RunRow = Selectable<Database['runs']>;
 
@@ -133,11 +134,36 @@ export async function getRunResult(db: Kysely<Database>, id: string): Promise<un
   return row.result;
 }
 
-/** 读取结果并按 suite 计算维度分与通过率（分析层，不落库） */
-export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<AnalysisResult> {
+export interface RunAnalysisView {
+  available: boolean;
+  analysis: AnalysisResult;
+  baseline: BaselineSummary | null;
+  comparison: RunComparison | null;
+}
+
+/** 读取结果并按 suite 计算维度分，附带基线摘要与逐条对比（分析层，不落库） */
+export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<RunAnalysisView> {
   const run = await getRun(db, id);
   const result = await getRunResult(db, id);
-  return analyzePromptfooResult(result, suiteForType(run.type));
+  const suite = suiteForType(run.type);
+  const analysis = analyzePromptfooResult(result, suite);
+
+  const baselineRow = suite ? await getBaseline(db, suite) : null;
+  const baselineRecord = baselineRow
+    ? ((baselineRow.record ?? {}) as Record<string, unknown>)
+    : null;
+
+  // 部分用例运行（caseIds 少于 suite 全量）不做 missing 对比，避免误报缺失
+  const suiteCases = suite ? await listSuiteCases(db, suite) : [];
+  const caseIds = (run.case_ids as string[] | null) ?? [];
+  const partial = caseIds.length > 0 && suiteCases.length > 0 && caseIds.length < suiteCases.length;
+
+  return {
+    available: true,
+    analysis,
+    baseline: baselineRow ? toBaselineSummary(baselineRow) : null,
+    comparison: baselineRecord ? compareAnalysis(analysis, baselineRecord, { partial }) : null,
+  };
 }
 
 /** 读取运行生成并入库的 Promptfoo 配置（text/plain 接口使用） */

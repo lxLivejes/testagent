@@ -16,7 +16,7 @@ import {
   Typography,
   type TableProps,
 } from 'antd';
-import type { Run } from '@testagent/shared';
+import type { BaselineDiff, BaselineDiffStatus, Run, RunAnalysisCase } from '@testagent/shared';
 import { api } from '../api';
 
 const statusColor: Record<string, string> = {
@@ -27,6 +27,28 @@ const statusColor: Record<string, string> = {
   cancelled: 'warning',
   interrupted: 'warning',
 };
+
+const diffStatusColor: Record<BaselineDiffStatus, string> = {
+  regressed: 'error',
+  fixed: 'success',
+  new: 'blue',
+  missing: 'default',
+  samePass: 'success',
+  sameFail: 'error',
+};
+
+const diffStatusLabel: Record<BaselineDiffStatus, string> = {
+  regressed: '回归',
+  fixed: '修好',
+  new: '新增',
+  missing: '缺失',
+  samePass: '持平通过',
+  sameFail: '持平失败',
+};
+
+function formatScore(value: number | null | undefined): string {
+  return value === null || value === undefined ? '-' : String(Math.round(value));
+}
 
 interface CreateValues {
   type: string;
@@ -75,6 +97,15 @@ export default function RunsPage() {
     enabled: Boolean(selectedId && detail.data?.engine === 'promptfoo'),
     refetchInterval: 2000,
   });
+  const analysis = useQuery({
+    queryKey: ['run-analysis', selectedId],
+    queryFn: () => api.runAnalysis(selectedId!),
+    enabled:
+      Boolean(selectedId) &&
+      detail.data?.engine === 'promptfoo' &&
+      ['succeeded', 'failed'].includes(detail.data?.status ?? ''),
+    retry: false,
+  });
 
   const createRun = useMutation({
     mutationFn: (values: CreateValues) =>
@@ -102,6 +133,16 @@ export default function RunsPage() {
       void queryClient.invalidateQueries({ queryKey: ['run-config', selectedId] });
     },
     onError: (error: Error) => message.error(error.message),
+  });
+
+  const setBaseline = useMutation({
+    mutationFn: (id: string) => api.setBaseline(id),
+    onSuccess: () => {
+      message.success('已设为基线');
+      void queryClient.invalidateQueries({ queryKey: ['run-analysis', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['baselines'] });
+    },
+    onError: (error: Error) => message.error('设置基线失败：' + error.message),
   });
 
   const columns: TableProps<Run>['columns'] = [
@@ -136,6 +177,66 @@ export default function RunsPage() {
     },
   ];
 
+  const analysisColumns: TableProps<RunAnalysisCase>['columns'] = [
+    { title: '用例', dataIndex: 'id', ellipsis: true },
+    { title: '级别', dataIndex: 'severity', width: 60 },
+    {
+      title: 'passK',
+      dataIndex: 'passK',
+      width: 70,
+      render: (value: boolean) => (
+        <Tag color={value ? 'success' : 'error'}>{value ? '是' : '否'}</Tag>
+      ),
+    },
+    {
+      title: '通过率',
+      dataIndex: 'passRate',
+      width: 80,
+      render: (value: number) => formatPassRate(value),
+    },
+    {
+      title: '分数',
+      dataIndex: 'score',
+      width: 60,
+      render: (value: number | null) => formatScore(value),
+    },
+    {
+      title: '原因',
+      dataIndex: 'reasons',
+      render: (value: string[]) => (value.length ? value.join('；') : '-'),
+    },
+  ];
+
+  const diffColumns: TableProps<BaselineDiff>['columns'] = [
+    { title: '用例', dataIndex: 'id', ellipsis: true },
+    {
+      title: '状态',
+      dataIndex: 'status',
+      width: 90,
+      render: (value: BaselineDiffStatus) => (
+        <Tag color={diffStatusColor[value]}>{diffStatusLabel[value]}</Tag>
+      ),
+    },
+    {
+      title: '基线 passK',
+      dataIndex: 'baselinePassK',
+      width: 90,
+      render: (value: boolean | null) => (value === null ? '-' : value ? '是' : '否'),
+    },
+    {
+      title: '当前 passK',
+      dataIndex: 'currentPassK',
+      width: 90,
+      render: (value: boolean | null) => (value === null ? '-' : value ? '是' : '否'),
+    },
+    {
+      title: '通过率变化',
+      dataIndex: 'currentPassRate',
+      render: (value: number | null, row: BaselineDiff) =>
+        value === null ? '-' : `${formatPassRate(row.baselinePassRate)} → ${formatPassRate(value)}`,
+    },
+  ];
+
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
     (type) => ({ value: type.id, label: type.label }),
   );
@@ -152,6 +253,7 @@ export default function RunsPage() {
   });
 
   const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
+  const analysisData = analysis.data?.available ? analysis.data : null;
 
   return (
     <>
@@ -272,6 +374,62 @@ export default function RunsPage() {
                 <Tag color="error">失败 {detail.data.summary.failed ?? 0}</Tag>
                 <Tag color="default">{detail.data.summary.errors ?? 0}</Tag>
                 <Tag>{formatPassRate(detail.data.summary.passRate)}</Tag>
+              </Space>
+            ) : null}
+            {analysisData ? (
+              <Space direction="vertical" style={{ width: '100%' }} size="small">
+                <Space wrap align="center">
+                  <Typography.Text strong>评分分析</Typography.Text>
+                  <Tag color="blue">质量分 {formatScore(analysisData.analysis.summary.score)}</Tag>
+                  <Tag>通过率 {formatPassRate(analysisData.analysis.summary.passRate)}</Tag>
+                  <Tag>passK {formatPassRate(analysisData.analysis.summary.passKRate)}</Tag>
+                  <Tag>flaky {analysisData.analysis.summary.flakyCases}</Tag>
+                  <Button
+                    size="small"
+                    loading={setBaseline.isPending}
+                    onClick={() => setBaseline.mutate(selectedId!)}
+                  >
+                    设为基线
+                  </Button>
+                </Space>
+                <Space wrap>
+                  {Object.entries(analysisData.analysis.quality.byMetric).map(([name, value]) => (
+                    <Tag key={name}>
+                      {name} {formatPassRate(value)}
+                    </Tag>
+                  ))}
+                </Space>
+                <Table<RunAnalysisCase>
+                  size="small"
+                  rowKey="id"
+                  columns={analysisColumns}
+                  dataSource={analysisData.analysis.cases}
+                  pagination={false}
+                />
+                {analysisData.comparison ? (
+                  <>
+                    <Space wrap align="center">
+                      <Typography.Text strong>基线对比</Typography.Text>
+                      <Tag color="error">回归 {analysisData.comparison.counts.regressed}</Tag>
+                      <Tag color="success">修好 {analysisData.comparison.counts.fixed}</Tag>
+                      <Tag color="blue">新增 {analysisData.comparison.counts.new}</Tag>
+                      <Tag>缺失 {analysisData.comparison.counts.missing}</Tag>
+                      <Typography.Text type="secondary">
+                        Δ质量分{' '}
+                        {analysisData.comparison.qualityDelta === null
+                          ? '-'
+                          : (analysisData.comparison.qualityDelta * 100).toFixed(0)}
+                      </Typography.Text>
+                    </Space>
+                    <Table<BaselineDiff>
+                      size="small"
+                      rowKey="id"
+                      columns={diffColumns}
+                      dataSource={analysisData.comparison.diffs}
+                      pagination={false}
+                    />
+                  </>
+                ) : null}
               </Space>
             ) : null}
             {config.isLoading || !config.data ? (

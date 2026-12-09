@@ -47,6 +47,8 @@ export interface RunFakeStore {
   cases: CaseRowLike[];
   runConfigIds: string[];
   writes: Write[];
+  runResults?: Array<{ run_id: string; result: unknown; created_at: Date }>;
+  baselines?: Array<{ type: string; run_id: string; record: unknown; created_at: Date }>;
 }
 
 export interface Write {
@@ -136,6 +138,43 @@ class RecordingRunDriver implements Driver {
       // 记录落库的 run_id，供测试断言配置按运行落库
       const runId = compiled.parameters[0] as string | undefined;
       this.store.runConfigIds.push(runId ?? `cfg-${this.store.runConfigIds.length + 1}`);
+      return { rows: [] };
+    }
+    if (/from ["']run_results["']/.test(compiled.sql)) {
+      const runId = lastParam(compiled.parameters);
+      return {
+        rows: (this.store.runResults ?? []).filter((row) => row.run_id === String(runId)),
+      };
+    }
+    if (/delete from ["']baselines["']/.test(compiled.sql)) {
+      const type = String(lastParam(compiled.parameters));
+      const baselines = this.store.baselines ?? [];
+      const index = baselines.findIndex((row) => row.type === type);
+      if (index < 0) return { rows: [] };
+      baselines.splice(index, 1);
+      return { rows: [{ type }] };
+    }
+    if (/from ["']baselines["']/.test(compiled.sql)) {
+      const rows = this.store.baselines ?? [];
+      if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
+      const filtered = /where ["']type["']/.test(compiled.sql)
+        ? rows.filter((row) => row.type === String(lastParam(compiled.parameters)))
+        : rows;
+      return { rows: filtered };
+    }
+    if (/insert into ["']baselines["']/.test(compiled.sql)) {
+      const [type, runId, record] = compiled.parameters;
+      const createdAt = (compiled.parameters[3] as Date | undefined) ?? new Date();
+      const baselines = (this.store.baselines ??= []);
+      const next = {
+        type: String(type),
+        run_id: String(runId),
+        record,
+        created_at: createdAt,
+      };
+      const index = baselines.findIndex((row) => row.type === next.type);
+      if (index >= 0) baselines[index] = next;
+      else baselines.push(next);
       return { rows: [] };
     }
     return { rows: [] };

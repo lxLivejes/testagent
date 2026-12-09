@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { analyzePromptfooResult } from '../src/modules/runs/analysis.js';
+import { analyzePromptfooResult, compareAnalysis } from '../src/modules/runs/analysis.js';
 
 interface RowOptions {
   id: string;
@@ -125,5 +125,69 @@ describe('Promptfoo 结果评分分析', () => {
     const analysis = analyzePromptfooResult(result, 'smoke');
     expect(analysis.summary.score).toBeNull();
     expect(analysis.cases[0]?.score).toBeNull();
+  });
+
+  it('与基线对比：回归 / 新增 / 缺失 / 质量分差', () => {
+    const result = wrap([
+      makeRow({ id: 'col-1', success: false, failureReason: 'facts 缺', metrics: { tool: 1 } }),
+      makeRow({ id: 'col-2', metrics: { tool: 1 } }),
+    ]);
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+    const baseline = {
+      type: 'collection-agent',
+      runId: 'base-run',
+      summary: { qualityScore: 0.5, avgScore: null },
+      caseSetHash: 'hash-1',
+      cases: [
+        {
+          id: 'col-1',
+          description: 'd1',
+          tags: ['t'],
+          severity: 'P0',
+          runs: 1,
+          passed: 1,
+          passRate: 1,
+          passK: true,
+        },
+        {
+          id: 'col-3',
+          description: 'd3',
+          tags: ['t'],
+          severity: 'P1',
+          runs: 1,
+          passed: 1,
+          passRate: 1,
+          passK: true,
+        },
+      ],
+    };
+
+    const comparison = compareAnalysis(analysis, baseline);
+
+    expect(comparison?.counts).toMatchObject({ regressed: 1, new: 1, missing: 1 });
+    expect(comparison?.diffs.map((diff) => diff.status)).toEqual(['regressed', 'new', 'missing']);
+    expect(comparison?.caseSetChanged).toBe(true);
+    expect(comparison?.qualityDelta).toBeCloseTo(0.5);
+  });
+
+  it('部分运行对比不把未选用例算作缺失', () => {
+    const analysis = analyzePromptfooResult(
+      wrap([makeRow({ id: 'col-1', metrics: { tool: 1 } })]),
+      'collection-agent',
+    );
+    const baseline = {
+      summary: { qualityScore: 0.5 },
+      caseSetHash: 'hash-1',
+      cases: [
+        { id: 'col-1', description: 'd1', tags: [], severity: 'P0', runs: 1, passK: true },
+        { id: 'col-3', description: 'd3', tags: [], severity: 'P1', runs: 1, passK: true },
+      ],
+    };
+
+    const comparison = compareAnalysis(analysis, baseline, { partial: true });
+
+    expect(comparison?.partial).toBe(true);
+    expect(comparison?.counts.missing).toBe(0);
+    expect(comparison?.caseSetChanged).toBe(false);
   });
 });
