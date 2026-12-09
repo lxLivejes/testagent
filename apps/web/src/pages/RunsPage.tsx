@@ -85,11 +85,23 @@ function metricLabel(name: string): string {
   return METRIC_LABELS[name] ? `${name} · ${METRIC_LABELS[name]}` : name;
 }
 
+/** 原因列：失败原因 + 未满分维度的评分说明，避免分数 < 100 却没有解释 */
+function caseReasonText(row: RunAnalysisCase): string {
+  const parts = new Set(row.reasons);
+  for (const [metric, score] of Object.entries(row.metrics)) {
+    if (typeof score !== 'number' || !Number.isFinite(score) || score >= 1) continue;
+    const reason = row.metricReasons?.[metric]?.join('；');
+    if (reason) parts.add(`${metric}：${reason}`);
+  }
+  return parts.size ? Array.from(parts).join('；') : '-';
+}
+
 interface ScoreBreakdownRow {
   name: string;
   dimension: number | null;
   weight: number;
   contribution: number | null;
+  reason: string;
 }
 
 /** 复刻旧项目 openScoreBreakdown：按存在的维度重新归一化后计算 0–100 总分 */
@@ -114,6 +126,7 @@ function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, numbe
       dimension: has ? (value as number) * 100 : null,
       weight,
       contribution: has ? (((value as number) * weight) / weightSum) * 100 : null,
+      reason: row.metricReasons?.[name]?.join('；') || '-',
     };
   });
   const terms = available.map(
@@ -335,7 +348,7 @@ export default function RunsPage() {
     {
       title: '原因',
       dataIndex: 'reasons',
-      render: (value: string[]) => (value.length ? value.join('；') : '-'),
+      render: (_value: string[], row: RunAnalysisCase) => caseReasonText(row),
     },
   ];
 
@@ -626,7 +639,7 @@ export default function RunsPage() {
               title={`得分计算 · ${scoreCase?.id ?? ''}`}
               open={Boolean(scoreCase)}
               onCancel={() => setScoreCase(null)}
-              width={720}
+              width={960}
               footer={<Button onClick={() => setScoreCase(null)}>关闭</Button>}
             >
               {!scoreBreakdown ? null : scoreBreakdown.names.length === 0 ? (
@@ -668,6 +681,10 @@ export default function RunsPage() {
                           width: 100,
                           render: (value: number | null) => formatPoints(value),
                         },
+                        {
+                          title: '原因',
+                          dataIndex: 'reason',
+                        },
                       ]}
                       summary={() => (
                         <Table.Summary.Row>
@@ -679,6 +696,7 @@ export default function RunsPage() {
                           <Table.Summary.Cell index={3}>
                             {formatPoints(scoreBreakdown.total)}
                           </Table.Summary.Cell>
+                          <Table.Summary.Cell index={4} />
                         </Table.Summary.Row>
                       )}
                     />
