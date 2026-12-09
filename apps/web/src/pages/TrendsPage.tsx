@@ -5,41 +5,6 @@ import * as echarts from 'echarts';
 import type { TrendCaseMeta, TrendPoint } from '@testagent/shared';
 import { api } from '../api';
 
-type MetricKey = 'score' | 'passRate' | 'passKRate' | 'flakyCases';
-type HeatMetric = 'passRate' | 'passK' | 'score';
-type CaseMetric = 'score' | 'passRate' | 'passK';
-
-const METRICS: Array<{
-  value: MetricKey;
-  label: string;
-  pick: (point: TrendPoint) => number | null;
-}> = [
-  { value: 'score', label: '质量分', pick: (point) => point.score },
-  {
-    value: 'passRate',
-    label: '通过率（%）',
-    pick: (point) => (point.passRate === null ? null : point.passRate * 100),
-  },
-  {
-    value: 'passKRate',
-    label: 'passK 率（%）',
-    pick: (point) => (point.passKRate === null ? null : point.passKRate * 100),
-  },
-  { value: 'flakyCases', label: 'flaky 用例数', pick: (point) => point.flakyCases },
-];
-
-const HEAT_METRICS: Array<{ value: HeatMetric; label: string }> = [
-  { value: 'passRate', label: '用例通过率' },
-  { value: 'passK', label: '用例 passK' },
-  { value: 'score', label: '用例质量分（collection-agent）' },
-];
-
-const CASE_METRICS: Array<{ value: CaseMetric; label: string }> = [
-  { value: 'score', label: '质量分' },
-  { value: 'passRate', label: '通过率（%）' },
-  { value: 'passK', label: 'passK' },
-];
-
 const DAY_OPTIONS = [7, 30, 90, 180].map((days) => ({
   value: days,
   label: `最近 ${days} 天`,
@@ -103,32 +68,14 @@ function useEchart(option: echarts.EChartsOption, enabled: boolean) {
   return { containerRef, chartRef };
 }
 
-function heatValue(
-  metric: HeatMetric,
-  result: { score: number | null; passRate: number; passK: boolean },
-): number | null {
-  if (metric === 'score') return result.score;
-  if (metric === 'passK') return result.passK ? 1 : 0;
-  return result.passRate * 100;
-}
-
-function caseValue(
-  metric: CaseMetric,
-  result: { score: number | null; passRate: number; passK: boolean },
-): number | null {
-  if (metric === 'score') return result.score;
-  if (metric === 'passRate') return result.passRate * 100;
-  return result.passK ? 1 : 0;
+function scoreOf(result: { score: number | null }): number | null {
+  return result.score;
 }
 
 export default function TrendsPage() {
-  // smoke 没有质量分权重，默认展示通过率，避免首屏空白
-  const [metric, setMetric] = useState<MetricKey>('passRate');
   const [days, setDays] = useState(30);
-  // 默认选一个评测类型：用例热力图需要 suite，且避免把不同套件的分数混在一张图里
-  const [type, setType] = useState<string | undefined>('promptfoo');
-  const [heatMetric, setHeatMetric] = useState<HeatMetric>('passRate');
-  const [caseMetric, setCaseMetric] = useState<CaseMetric>('passRate');
+  // 趋势只按质量分；默认选有质量分的 collection-agent，避免首屏空白
+  const [type, setType] = useState<string | undefined>('collection-agent');
   const [selectedCase, setSelectedCase] = useState<string | undefined>();
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
@@ -151,7 +98,6 @@ export default function TrendsPage() {
 
   const points = useMemo(() => trends.data?.points ?? [], [trends.data]);
   const hasData = points.length > 0;
-  const metricInfo = METRICS.find((item) => item.value === metric) ?? METRICS[0]!;
 
   const overviewOption = useMemo<echarts.EChartsOption>(() => {
     const byType = new Map<string, TrendPoint[]>();
@@ -168,7 +114,7 @@ export default function TrendsPage() {
       connectNulls: true,
       symbolSize: 6,
       data: list.map((point) => ({
-        value: [point.createdAt, metricInfo.pick(point)] as [string, number | null],
+        value: [point.createdAt, point.score] as [string, number | null],
         // 部分用例运行与整 suite 运行口径不同，用菱形标记避免误读
         symbol: point.partial ? 'diamond' : 'circle',
         symbolSize: point.partial ? 9 : 6,
@@ -186,12 +132,12 @@ export default function TrendsPage() {
       xAxis: { type: 'time' },
       yAxis: {
         type: 'value',
-        name: metricInfo.label,
-        scale: metric !== 'flakyCases',
+        name: '质量分',
+        scale: true,
       },
       series,
     };
-  }, [points, metric, metricInfo]);
+  }, [points]);
 
   const { containerRef: overviewRef } = useEchart(overviewOption, hasData);
 
@@ -206,14 +152,13 @@ export default function TrendsPage() {
       for (const [id, result] of Object.entries(point.results)) {
         const y = caseIndex.get(id);
         if (y === undefined) continue;
-        const value = heatValue(heatMetric, result);
+        const value = scoreOf(result);
         if (value === null) continue;
         cells.push([x, y, Math.round(value * 10) / 10]);
       }
     });
 
     const labels = casePoints.map((point) => formatTime(point.createdAt));
-    const passKMetric = heatMetric === 'passK';
 
     return {
       tooltip: {
@@ -224,17 +169,12 @@ export default function TrendsPage() {
           const [x, y, value] = data as [number, number, number];
           const item = caseMeta[y];
           const point = casePoints[x];
-          const result = item && point ? point.results[item.id] : undefined;
-          if (!item || !point || !result) return '';
-          const lines = [
+          if (!item || !point) return '';
+          return [
             escapeHtml(item.description),
             `${formatTime(point.createdAt)} · 运行 ${point.runId.slice(0, 8)} · ${point.partial ? '部分运行' : '完整运行'}`,
-            passKMetric
-              ? `用例 passK：${value ? '通过' : '未通过'}`
-              : `${HEAT_METRICS.find((m) => m.value === heatMetric)?.label ?? ''}：${value.toFixed(1)}`,
-          ];
-          if (!passKMetric) lines.push(result.passK ? 'passK 通过' : 'passK 未通过');
-          return lines.join('<br/>');
+            `质量分：${value.toFixed(1)}`,
+          ].join('<br/>');
         },
       },
       grid: { left: 168, right: 24, top: 16, bottom: 64 },
@@ -252,8 +192,7 @@ export default function TrendsPage() {
       },
       visualMap: {
         min: 0,
-        // passK 是 0/1 状态，其余指标是 0–100
-        max: passKMetric ? 1 : 100,
+        max: 100,
         calculable: true,
         orient: 'horizontal',
         left: 'center',
@@ -261,8 +200,7 @@ export default function TrendsPage() {
         itemWidth: 14,
         itemHeight: 140,
         textStyle: { color: LABEL_INK },
-        // 0/1 状态用更深的下限，避免"未通过"与底色太接近
-        inRange: { color: passKMetric ? ['#86b6ef', '#0d366b'] : SEQUENTIAL_BLUE },
+        inRange: { color: SEQUENTIAL_BLUE },
       },
       series: [
         {
@@ -274,7 +212,7 @@ export default function TrendsPage() {
         },
       ],
     };
-  }, [caseMeta, casePoints, heatMetric]);
+  }, [caseMeta, casePoints]);
 
   const heatHeight = Math.max(220, Math.min(720, caseMeta.length * 26 + 90));
   const { containerRef: heatRef, chartRef: heatChartRef } = useEchart(heatOption, hasCases);
@@ -305,7 +243,7 @@ export default function TrendsPage() {
       .map((point) => {
         const result = point.results[selectedMeta.id];
         if (!result) return null;
-        const value = caseValue(caseMetric, result);
+        const value = scoreOf(result);
         if (value === null) return null;
         return {
           value: [point.createdAt, value] as [string, number],
@@ -318,26 +256,12 @@ export default function TrendsPage() {
     return {
       tooltip: {
         trigger: 'axis',
-        valueFormatter: (value) => {
-          if (typeof value !== 'number') return String(value ?? '-');
-          if (caseMetric === 'passK') return value ? '通过' : '未通过';
-          return value.toFixed(1);
-        },
+        valueFormatter: (value) =>
+          typeof value === 'number' ? value.toFixed(1) : String(value ?? '-'),
       },
       grid: { left: 56, right: 24, top: 32, bottom: 36 },
       xAxis: { type: 'time' },
-      yAxis:
-        caseMetric === 'passK'
-          ? {
-              type: 'value',
-              min: 0,
-              max: 1,
-              interval: 1,
-              axisLabel: {
-                formatter: (value: string | number) => (Number(value) ? '通过' : '未通过'),
-              },
-            }
-          : { type: 'value', scale: caseMetric === 'score' },
+      yAxis: { type: 'value', scale: true },
       series: [
         {
           name: selectedMeta.description,
@@ -348,7 +272,7 @@ export default function TrendsPage() {
         },
       ],
     };
-  }, [caseMetric, casePoints, selectedMeta]);
+  }, [casePoints, selectedMeta]);
 
   const caseHeight = 300;
   const { containerRef: caseRef } = useEchart(caseOption, Boolean(selectedMeta));
@@ -380,12 +304,6 @@ export default function TrendsPage() {
             onChange={(value: number) => setDays(value)}
             options={DAY_OPTIONS}
           />
-          <Select
-            style={{ width: 160 }}
-            value={metric}
-            onChange={(value: MetricKey) => setMetric(value)}
-            options={METRICS.map((item) => ({ value: item.value, label: item.label }))}
-          />
         </Space>
       </div>
       <Card size="small">
@@ -393,22 +311,17 @@ export default function TrendsPage() {
           <>
             <div ref={overviewRef} style={{ width: '100%', height: 460 }} />
             <Typography.Text type="secondary">
-              菱形标记为部分用例运行：分数与通过率只代表选中的用例，不能与整 suite 运行直接比较。
+              趋势只展示质量分；菱形标记为部分用例运行，分数只代表选中的用例，不能与整 suite
+              运行直接比较。
             </Typography.Text>
           </>
         ) : (
-          <Empty description="暂无趋势数据：完成一次评测后自动记录得分" />
+          <Empty description="暂无质量分趋势：collection-agent 完成一次评测后自动记录得分" />
         )}
       </Card>
       <Card size="small" style={{ marginTop: 16 }}>
         <Space wrap style={{ marginBottom: 12 }}>
-          <Typography.Text strong>用例热力图</Typography.Text>
-          <Select
-            style={{ width: 150 }}
-            value={heatMetric}
-            onChange={(value: HeatMetric) => setHeatMetric(value)}
-            options={HEAT_METRICS}
-          />
+          <Typography.Text strong>用例热力图（质量分）</Typography.Text>
           <Select
             showSearch
             allowClear
@@ -446,12 +359,6 @@ export default function TrendsPage() {
                 {selectedMeta.id} · {selectedMeta.severity}
               </Typography.Text>
             </Typography.Text>
-            <Select
-              style={{ width: 150 }}
-              value={caseMetric}
-              onChange={(value: CaseMetric) => setCaseMetric(value)}
-              options={CASE_METRICS}
-            />
           </Space>
           <div ref={caseRef} style={{ width: '100%', height: caseHeight }} />
         </Card>

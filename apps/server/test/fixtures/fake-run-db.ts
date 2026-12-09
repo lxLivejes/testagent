@@ -50,6 +50,13 @@ export interface RunFakeStore {
   writes: Write[];
   runResults?: Array<{ run_id: string; result: unknown; created_at: Date }>;
   baselines?: Array<{ type: string; run_id: string; record: unknown; created_at: Date }>;
+  verdicts?: Array<{
+    run_id: string;
+    case_id: string;
+    run_index: number;
+    verdict: string;
+    updated_at: Date;
+  }>;
 }
 
 export interface Write {
@@ -186,6 +193,66 @@ class RecordingRunDriver implements Driver {
         ? Number(compiled.parameters[parseInt(offsetMatch[1]!, 10) - 1])
         : 0;
       return { rows: rows.slice(offset, offset + limit) };
+    }
+    if (/insert into ["']run_case_verdicts["']?/.test(compiled.sql)) {
+      const [runId, caseId, runIndex, verdict, updatedAt] = compiled.parameters;
+      const verdicts = (this.store.verdicts ??= []);
+      const next = {
+        run_id: String(runId),
+        case_id: String(caseId),
+        run_index: Number(runIndex),
+        verdict: String(verdict),
+        updated_at: (updatedAt as Date | undefined) ?? new Date(),
+      };
+      const index = verdicts.findIndex(
+        (row) =>
+          row.run_id === next.run_id &&
+          row.case_id === next.case_id &&
+          row.run_index === next.run_index,
+      );
+      if (index >= 0) verdicts[index] = next;
+      else verdicts.push(next);
+      return { rows: [] };
+    }
+    if (/delete from ["']run_case_verdicts["']?/.test(compiled.sql)) {
+      const runIdIdx = paramIndex(compiled.sql, 'run_id');
+      const caseIdIdx = paramIndex(compiled.sql, 'case_id');
+      const runIndexIdx = paramIndex(compiled.sql, 'run_index');
+      const verdicts = this.store.verdicts ?? [];
+      const index = verdicts.findIndex(
+        (row) =>
+          row.run_id === String(compiled.parameters[runIdIdx]) &&
+          row.case_id === String(compiled.parameters[caseIdIdx]) &&
+          row.run_index === Number(compiled.parameters[runIndexIdx]),
+      );
+      if (index < 0) return { rows: [] };
+      verdicts.splice(index, 1);
+      return { rows: [] };
+    }
+    if (/from ["']run_case_verdicts["']?/.test(compiled.sql)) {
+      let rows = (this.store.verdicts ?? []).slice();
+      const inMatch = compiled.sql.match(/"run_id"\s+in\s+\(([^)]+)\)/);
+      if (inMatch) {
+        const indices = Array.from(inMatch[1]!.matchAll(/\$(\d+)/g)).map(
+          (match) => parseInt(match[1]!, 10) - 1,
+        );
+        const ids = new Set(indices.map((index) => String(compiled.parameters[index])));
+        rows = rows.filter((row) => ids.has(row.run_id));
+      } else {
+        const runIdIdx = paramIndex(compiled.sql, 'run_id');
+        if (runIdIdx >= 0) {
+          rows = rows.filter((row) => row.run_id === String(compiled.parameters[runIdIdx]));
+        }
+      }
+      const caseIdIdx = paramIndex(compiled.sql, 'case_id');
+      if (caseIdIdx >= 0) {
+        rows = rows.filter((row) => row.case_id === String(compiled.parameters[caseIdIdx]));
+      }
+      const runIndexIdx = paramIndex(compiled.sql, 'run_index');
+      if (runIndexIdx >= 0) {
+        rows = rows.filter((row) => row.run_index === Number(compiled.parameters[runIndexIdx]));
+      }
+      return { rows };
     }
     if (/insert into ["']run_configs["']?/.test(compiled.sql)) {
       // 记录落库的 run_id，供测试断言配置按运行落库

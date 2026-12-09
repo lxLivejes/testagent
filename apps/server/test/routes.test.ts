@@ -252,6 +252,91 @@ describe('运行接口契约（fake db）', () => {
     expect(removed.json().data.type).toBe('smoke');
   });
 
+  it('人工判定：按执行保存、未判定不计入、可清除', async () => {
+    const row = {
+      success: true,
+      testCase: {
+        metadata: { id: 'smoke-1', suite: 'smoke', severity: 'P0', tags: ['smoke'] },
+        vars: {},
+      },
+      response: { output: '话术正文' },
+      gradingResult: { pass: true, score: 1, componentResults: [] },
+    };
+    store.runs.push({
+      id: 'run-verdict',
+      type: 'promptfoo',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 2,
+      exit_code: 0,
+      case_ids: ['smoke-1'],
+      engine: 'promptfoo',
+      summary: { total: 2, passed: 2, failed: 0, errors: 0, passRate: 1 },
+      error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      started_at: null,
+      finished_at: null,
+    });
+    store.runResults = [
+      {
+        run_id: 'run-verdict',
+        result: { results: { results: [row, row] } },
+        created_at: new Date(),
+      },
+    ];
+
+    const passRes = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-verdict/verdicts',
+      payload: { caseId: 'smoke-1', runIndex: 0, verdict: 'pass' },
+    });
+    expect(passRes.statusCode).toBe(200);
+
+    const analysis1 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict/analysis' });
+    expect(analysis1.json().data.analysis.cases[0].verdicts).toEqual(['pass', null]);
+
+    // 未判定的执行不计入通过率
+    const detail1 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict' });
+    expect(detail1.json().data.verdictSummary).toEqual({
+      total: 2,
+      judged: 1,
+      passed: 1,
+      failed: 0,
+    });
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-verdict/verdicts',
+      payload: { caseId: 'smoke-1', runIndex: 1, verdict: 'fail' },
+    });
+    const detail2 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict' });
+    expect(detail2.json().data.verdictSummary).toEqual({
+      total: 2,
+      judged: 2,
+      passed: 1,
+      failed: 1,
+    });
+
+    // null 清除判定
+    await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-verdict/verdicts',
+      payload: { caseId: 'smoke-1', runIndex: 1, verdict: null },
+    });
+    const analysis2 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict/analysis' });
+    expect(analysis2.json().data.analysis.cases[0].verdicts).toEqual(['pass', null]);
+
+    const invalid = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-verdict/verdicts',
+      payload: { caseId: 'smoke-1', runIndex: 0, verdict: 'maybe' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe('VALIDATION_ERROR');
+  });
+
   it('趋势接口：默认 30 天，days 超范围返回 VALIDATION_ERROR', async () => {
     const okRes = await app.inject({ method: 'GET', url: '/api/trends' });
     expect(okRes.statusCode).toBe(200);

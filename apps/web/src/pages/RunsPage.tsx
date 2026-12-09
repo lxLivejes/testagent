@@ -16,7 +16,13 @@ import {
   Typography,
   type TableProps,
 } from 'antd';
-import type { BaselineDiff, BaselineDiffStatus, Run, RunAnalysisCase } from '@testagent/shared';
+import type {
+  BaselineDiff,
+  BaselineDiffStatus,
+  Run,
+  RunAnalysisCase,
+  RunCaseVerdict,
+} from '@testagent/shared';
 import { api } from '../api';
 import ScriptDiff from '../components/ScriptDiff';
 
@@ -146,7 +152,7 @@ export default function RunsPage() {
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
-  const [diffCase, setDiffCase] = useState<RunAnalysisCase | null>(null);
+  const [judgeCaseId, setJudgeCaseId] = useState<string | null>(null);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
@@ -221,6 +227,17 @@ export default function RunsPage() {
     onError: (error: Error) => message.error('设置基线失败：' + error.message),
   });
 
+  const setVerdict = useMutation({
+    mutationFn: (input: { caseId: string; runIndex: number; verdict: RunCaseVerdict | null }) =>
+      api.setRunVerdict(selectedId!, input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['run-analysis', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['run', selectedId] });
+      void queryClient.invalidateQueries({ queryKey: ['runs'] });
+    },
+    onError: (error: Error) => message.error('保存判定失败：' + error.message),
+  });
+
   const columns: TableProps<Run>['columns'] = [
     {
       title: '运行 ID',
@@ -235,15 +252,21 @@ export default function RunsPage() {
     },
     {
       title: '通过/失败',
-      dataIndex: 'summary',
-      render: (summary: Run['summary'] | null) =>
-        summary ? (
+      dataIndex: 'verdictSummary',
+      render: (_value: Run['verdictSummary'], row: Run) => {
+        if (row.status === 'queued' || row.status === 'running') return null;
+        const verdicts = row.verdictSummary;
+        if (!verdicts) return <Tag>待判定</Tag>;
+        return (
           <Space size="small" wrap>
-            <Tag color="success">{summary.passed ?? 0}</Tag>
-            <Tag color="error">{summary.failed ?? 0}</Tag>
-            <Tag>{formatPassRate(summary.passRate)}</Tag>
+            <Tag color="success">通过 {verdicts.passed}</Tag>
+            <Tag color="error">失败 {verdicts.failed}</Tag>
+            <Tag>
+              已判 {verdicts.judged}/{verdicts.total} 次
+            </Tag>
           </Space>
-        ) : null,
+        );
+      },
     },
     { title: '备注', dataIndex: 'note', ellipsis: true },
     {
@@ -257,17 +280,17 @@ export default function RunsPage() {
     { title: '用例', dataIndex: 'id', ellipsis: true },
     { title: '级别', dataIndex: 'severity', width: 60 },
     {
-      title: 'passK',
+      title: '断言 passK',
       dataIndex: 'passK',
-      width: 70,
+      width: 90,
       render: (value: boolean) => (
         <Tag color={value ? 'success' : 'error'}>{value ? '是' : '否'}</Tag>
       ),
     },
     {
-      title: '通过率',
+      title: '断言通过率',
       dataIndex: 'passRate',
-      width: 80,
+      width: 95,
       render: (value: number) => formatPassRate(value),
     },
     {
@@ -288,11 +311,26 @@ export default function RunsPage() {
         ),
     },
     {
-      title: '话术',
-      dataIndex: 'expectedScript',
-      width: 60,
-      render: (value: string | null, row: RunAnalysisCase) =>
-        value ? <Typography.Link onClick={() => setDiffCase(row)}>对比</Typography.Link> : '-',
+      title: '人工判定',
+      dataIndex: 'verdicts',
+      width: 150,
+      render: (value: RunAnalysisCase['verdicts'] | undefined, row: RunAnalysisCase) => {
+        const verdicts = value ?? [];
+        const passed = verdicts.filter((item) => item === 'pass').length;
+        const failed = verdicts.filter((item) => item === 'fail').length;
+        const judged = passed + failed;
+        const pending = verdicts.length - judged;
+        return (
+          <Space size={4} wrap>
+            {passed ? <Tag color="success">通过 {passed}</Tag> : null}
+            {failed ? <Tag color="error">失败 {failed}</Tag> : null}
+            {!judged ? <Tag>待判定</Tag> : pending ? <Tag>待判 {pending}</Tag> : null}
+            <Typography.Link onClick={() => setJudgeCaseId(row.id)}>
+              {judged ? '改判' : '判定'}
+            </Typography.Link>
+          </Space>
+        );
+      },
     },
     {
       title: '原因',
@@ -373,6 +411,11 @@ export default function RunsPage() {
   const scoreBreakdown =
     scoreCase && analysisData
       ? buildScoreBreakdown(scoreCase, analysisData.analysis.quality.weights)
+      : null;
+  // 判定弹窗从最新的 analysis 数据派生，保存后自动刷新每次执行的判定状态
+  const judgeCase =
+    judgeCaseId && analysisData
+      ? (analysisData.analysis.cases.find((item) => item.id === judgeCaseId) ?? null)
       : null;
 
   return (
@@ -464,9 +507,9 @@ export default function RunsPage() {
         onClose={() => {
           setSelectedId(null);
           setScoreCase(null);
-          setDiffCase(null);
+          setJudgeCaseId(null);
         }}
-        width={720}
+        width={900}
         title={`运行详情 ${selectedId ?? ''}`}
         extra={
           active && detail.data ? (
@@ -492,22 +535,25 @@ export default function RunsPage() {
             {detail.data.error ? (
               <Typography.Text type="danger">{detail.data.error}</Typography.Text>
             ) : null}
-            {detail.data.summary ? (
+            {detail.data.verdictSummary ? (
               <Space size="small" wrap>
-                <Tag color="success">通过 {detail.data.summary.passed ?? 0}</Tag>
-                <Tag color="error">失败 {detail.data.summary.failed ?? 0}</Tag>
-                <Tag color="default">{detail.data.summary.errors ?? 0}</Tag>
-                <Tag>{formatPassRate(detail.data.summary.passRate)}</Tag>
+                <Tag color="success">人工通过 {detail.data.verdictSummary.passed}</Tag>
+                <Tag color="error">人工失败 {detail.data.verdictSummary.failed}</Tag>
+                <Tag>
+                  已判 {detail.data.verdictSummary.judged}/{detail.data.verdictSummary.total} 次
+                </Tag>
               </Space>
-            ) : null}
+            ) : ['queued', 'running'].includes(detail.data.status) ? null : (
+              <Tag>待人工判定</Tag>
+            )}
             {analysisData ? (
               <Space direction="vertical" style={{ width: '100%' }} size="small">
                 <Space wrap align="center">
                   <Typography.Text strong>评分分析</Typography.Text>
                   <Tag color="blue">质量分 {formatScore(analysisData.analysis.summary.score)}</Tag>
-                  <Tag>通过率 {formatPassRate(analysisData.analysis.summary.passRate)}</Tag>
-                  <Tag>passK {formatPassRate(analysisData.analysis.summary.passKRate)}</Tag>
-                  <Tag>flaky {analysisData.analysis.summary.flakyCases}</Tag>
+                  <Tag>断言通过率 {formatPassRate(analysisData.analysis.summary.passRate)}</Tag>
+                  <Tag>断言 passK {formatPassRate(analysisData.analysis.summary.passKRate)}</Tag>
+                  <Tag>断言 flaky {analysisData.analysis.summary.flakyCases}</Tag>
                   <Button
                     size="small"
                     loading={setBaseline.isPending}
@@ -646,26 +692,93 @@ export default function RunsPage() {
               )}
             </Modal>
             <Modal
-              title={`话术对比 · ${diffCase?.id ?? ''}`}
-              open={Boolean(diffCase)}
-              onCancel={() => setDiffCase(null)}
+              title={`人工判定 · ${judgeCase?.id ?? ''}`}
+              open={Boolean(judgeCase)}
+              onCancel={() => setJudgeCaseId(null)}
               width={1080}
-              footer={<Button onClick={() => setDiffCase(null)}>关闭</Button>}
+              footer={<Button onClick={() => setJudgeCaseId(null)}>关闭</Button>}
             >
-              {!diffCase ? null : !diffCase.expectedScript ? (
-                <Typography.Text type="secondary">该用例没有配置预期生成话术。</Typography.Text>
-              ) : diffCase.actualScripts.length === 0 ? (
-                <Typography.Text type="secondary">该运行没有实际生成话术。</Typography.Text>
+              {!judgeCase ? null : judgeCase.actualScripts.length === 0 ? (
+                <Typography.Text type="secondary">该运行没有可判定的执行结果。</Typography.Text>
               ) : (
                 <Space direction="vertical" style={{ width: '100%' }} size="large">
-                  {diffCase.actualScripts.map((actual, index) => (
-                    <div key={index}>
-                      <div style={{ marginBottom: 8 }}>
-                        <Typography.Text strong>第 {index + 1} 次</Typography.Text>
+                  {judgeCase.actualScripts.map((actual, index) => {
+                    const verdict = judgeCase.verdicts[index] ?? null;
+                    return (
+                      <div key={index}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 12,
+                            marginBottom: 8,
+                          }}
+                        >
+                          <div>
+                            <Typography.Text strong>第 {index + 1} 次</Typography.Text>
+                            {verdict ? null : (
+                              <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                                未判定，不计入通过率
+                              </Typography.Text>
+                            )}
+                          </div>
+                          <Space size="small">
+                            <Button
+                              size="small"
+                              type={verdict === 'pass' ? 'primary' : 'default'}
+                              disabled={setVerdict.isPending}
+                              onClick={() =>
+                                setVerdict.mutate({
+                                  caseId: judgeCase.id,
+                                  runIndex: index,
+                                  verdict: 'pass',
+                                })
+                              }
+                            >
+                              通过
+                            </Button>
+                            <Button
+                              size="small"
+                              danger
+                              type={verdict === 'fail' ? 'primary' : 'default'}
+                              disabled={setVerdict.isPending}
+                              onClick={() =>
+                                setVerdict.mutate({
+                                  caseId: judgeCase.id,
+                                  runIndex: index,
+                                  verdict: 'fail',
+                                })
+                              }
+                            >
+                              失败
+                            </Button>
+                            {verdict ? (
+                              <Button
+                                size="small"
+                                type="link"
+                                disabled={setVerdict.isPending}
+                                onClick={() =>
+                                  setVerdict.mutate({
+                                    caseId: judgeCase.id,
+                                    runIndex: index,
+                                    verdict: null,
+                                  })
+                                }
+                              >
+                                清除
+                              </Button>
+                            ) : null}
+                          </Space>
+                        </div>
+                        {judgeCase.expectedScript ? (
+                          <ScriptDiff expected={judgeCase.expectedScript} actual={actual} />
+                        ) : (
+                          <pre className="cell">{actual || '（无输出）'}</pre>
+                        )}
                       </div>
-                      <ScriptDiff expected={diffCase.expectedScript!} actual={actual} />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </Space>
               )}
             </Modal>

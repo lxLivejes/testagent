@@ -1,6 +1,14 @@
 import type { Kysely, Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
-import type { BaselineSummary, Paginated, Run, RunComparison } from '@testagent/shared';
+import type {
+  BaselineSummary,
+  Paginated,
+  Run,
+  RunCaseVerdict,
+  RunComparison,
+  SetRunVerdictInput,
+  VerdictSummary,
+} from '@testagent/shared';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { conflict, notFound } from '../../errors.js';
 import { getBaseline, toBaselineSummary } from '../baselines/service.js';
@@ -22,7 +30,7 @@ export interface RunCreateInput {
   repeat: number;
 }
 
-export function toRun(row: RunRow): Run {
+export function toRun(row: RunRow, verdictSummary: VerdictSummary | null = null): Run {
   return {
     id: row.id,
     type: row.type,
@@ -39,7 +47,51 @@ export function toRun(row: RunRow): Run {
     finishedAt: row.finished_at ? row.finished_at.toISOString() : null,
     error: row.error,
     summary: row.summary as Run['summary'] | null,
+    verdictSummary,
   };
+}
+
+interface VerdictCount {
+  judged: number;
+  passed: number;
+  failed: number;
+}
+
+/** 批量读取人工判定数，未判定的执行不计入 judged */
+async function verdictCounts(
+  db: Kysely<Database>,
+  runIds: string[],
+): Promise<Map<string, VerdictCount>> {
+  const counts = new Map<string, VerdictCount>();
+  if (!runIds.length) return counts;
+  const rows = await db
+    .selectFrom('run_case_verdicts')
+    .select(['run_id', 'verdict'])
+    .where('run_id', 'in', runIds)
+    .execute();
+  for (const row of rows) {
+    const entry = counts.get(row.run_id) ?? { judged: 0, passed: 0, failed: 0 };
+    entry.judged += 1;
+    if (row.verdict === 'pass') entry.passed += 1;
+    else entry.failed += 1;
+    counts.set(row.run_id, entry);
+  }
+  return counts;
+}
+
+function verdictSummaryOf(row: RunRow, count: VerdictCount | undefined): VerdictSummary | null {
+  if (!count || count.judged === 0) return null;
+  const summary = row.summary as Run['summary'] | null;
+  return { total: summary?.total ?? count.judged, ...count };
+}
+
+/** 单次运行的人工判定汇总；没有任何判定时返回 null */
+export async function getRunVerdictSummary(
+  db: Kysely<Database>,
+  row: RunRow,
+): Promise<VerdictSummary | null> {
+  const counts = await verdictCounts(db, [row.id]);
+  return verdictSummaryOf(row, counts.get(row.id));
 }
 
 export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promise<Paginated<Run>> {
@@ -56,9 +108,13 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
       .offset(offsetOf(query))
       .execute(),
   ]);
+  const counts = await verdictCounts(
+    db,
+    rows.map((row) => row.id),
+  );
 
   return {
-    items: rows.map(toRun),
+    items: rows.map((row) => toRun(row, verdictSummaryOf(row, counts.get(row.id)))),
     total: Number(countRow?.count ?? 0),
     page: query.page,
     pageSize: query.pageSize,
@@ -69,6 +125,48 @@ export async function getRun(db: Kysely<Database>, id: string): Promise<RunRow> 
   const row = await db.selectFrom('runs').selectAll().where('id', '=', id).executeTakeFirst();
   if (!row) throw notFound('运行不存在');
   return row;
+}
+
+/** 详情接口：附带人工判定汇总，未判定时为 null */
+export async function getRunView(db: Kysely<Database>, id: string): Promise<Run> {
+  const row = await getRun(db, id);
+  return toRun(row, await getRunVerdictSummary(db, row));
+}
+
+/** 设置或清除一次执行的人工判定；verdict=null 时删除该条记录 */
+export async function setRunVerdict(
+  db: Kysely<Database>,
+  runId: string,
+  input: SetRunVerdictInput,
+): Promise<void> {
+  await getRun(db, runId);
+  if (input.verdict === null) {
+    await db
+      .deleteFrom('run_case_verdicts')
+      .where('run_id', '=', runId)
+      .where('case_id', '=', input.caseId)
+      .where('run_index', '=', input.runIndex)
+      .execute();
+    return;
+  }
+
+  const now = new Date();
+  await db
+    .insertInto('run_case_verdicts')
+    .values({
+      run_id: runId,
+      case_id: input.caseId,
+      run_index: input.runIndex,
+      verdict: input.verdict,
+      updated_at: now,
+    })
+    .onConflict((oc) =>
+      oc.columns(['run_id', 'case_id', 'run_index']).doUpdateSet({
+        verdict: input.verdict as RunCaseVerdict,
+        updated_at: now,
+      }),
+    )
+    .execute();
 }
 
 export async function createRun(
@@ -154,6 +252,21 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
   const baselineRecord = baselineRow
     ? ((baselineRow.record ?? {}) as Record<string, unknown>)
     : null;
+
+  // 人工判定按 (case_id, run_index) 读取，未判定的保持 null
+  const verdictRows = await db
+    .selectFrom('run_case_verdicts')
+    .select(['case_id', 'run_index', 'verdict'])
+    .where('run_id', '=', id)
+    .execute();
+  const verdictByKey = new Map(
+    verdictRows.map((row) => [`${row.case_id}:${row.run_index}`, row.verdict as RunCaseVerdict]),
+  );
+  for (const item of analysis.cases) {
+    item.verdicts = item.actualScripts.map(
+      (_, index) => verdictByKey.get(`${item.id}:${index}`) ?? null,
+    );
+  }
 
   // 部分用例运行（caseIds 少于 suite 全量）不做 missing 对比，避免误报缺失
   const suiteCases = suite ? await listSuiteCases(db, suite) : [];

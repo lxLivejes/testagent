@@ -64,6 +64,18 @@ export const RunStatusSchema = z.enum([
 
 export type RunStatus = z.infer<typeof RunStatusSchema>;
 
+/** 人工判定：是否通过由人按每次执行判定，null 表示未判定 */
+export const RunCaseVerdictSchema = z.enum(['pass', 'fail']);
+export type RunCaseVerdict = z.infer<typeof RunCaseVerdictSchema>;
+
+export const VerdictSummarySchema = z.object({
+  total: z.number(),
+  judged: z.number(),
+  passed: z.number(),
+  failed: z.number(),
+});
+export type VerdictSummary = z.infer<typeof VerdictSummarySchema>;
+
 export const RunSchema = z.object({
   id: z.string(),
   type: z.string(),
@@ -89,6 +101,8 @@ export const RunSchema = z.object({
       score: z.unknown().optional(),
     })
     .nullable(),
+  /** 人工判定汇总；未判定的执行不计入 judged，null 表示尚未判定 */
+  verdictSummary: VerdictSummarySchema.nullable().optional(),
 });
 
 export type Run = z.infer<typeof RunSchema>;
@@ -102,6 +116,16 @@ export const CreateRunInputSchema = z.object({
 });
 
 export type CreateRunInput = z.input<typeof CreateRunInputSchema>;
+
+export const SetRunVerdictInputSchema = z.object({
+  caseId: z.string().min(1),
+  /** 0 基，与 analysis.cases[].actualScripts 下标一致 */
+  runIndex: z.number().int().min(0),
+  /** null 表示清除该次判定 */
+  verdict: RunCaseVerdictSchema.nullable(),
+});
+
+export type SetRunVerdictInput = z.infer<typeof SetRunVerdictInputSchema>;
 
 export interface Paginated<T> {
   items: T[];
@@ -187,6 +211,8 @@ export interface RunAnalysisCase {
   expectedScript: string | null;
   /** 每次运行提取的实际生成话术，按运行顺序 */
   actualScripts: string[];
+  /** 与 actualScripts 下标对齐的人工判定；null 表示未判定 */
+  verdicts: Array<RunCaseVerdict | null>;
   runs: number;
   passed: number;
   failed: number;

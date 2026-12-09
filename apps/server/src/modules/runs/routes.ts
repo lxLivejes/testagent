@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CreateRunInputSchema } from '@testagent/shared';
+import { CreateRunInputSchema, SetRunVerdictInputSchema } from '@testagent/shared';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { validation } from '../../errors.js';
 import { ok } from '../../http.js';
@@ -10,12 +10,13 @@ import {
   cancelRun,
   createRun,
   deleteRun,
-  getRun,
   getRunAnalysis,
   getRunConfig,
   getRunLog,
   getRunResult,
+  getRunView,
   listRuns,
+  setRunVerdict,
   toRun,
   type RunCreateInput,
 } from './service.js';
@@ -74,7 +75,14 @@ export function registerRunRoutes(app: FastifyInstance): void {
 
   app.get('/api/runs/:id', async (request) => {
     const { id } = ParamsSchema.parse(request.params);
-    return ok(toRun(await getRun(app.db, id)));
+    return ok(await getRunView(app.db, id));
+  });
+
+  app.put('/api/runs/:id/verdicts', async (request) => {
+    const { id } = ParamsSchema.parse(request.params);
+    const input = SetRunVerdictInputSchema.parse(request.body);
+    await setRunVerdict(app.db, id, input);
+    return ok(input);
   });
 
   app.post('/api/runs/:id/cancel', async (request) => {

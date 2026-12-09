@@ -150,6 +150,7 @@ export interface AnalysisCase {
   caseHash: string;
   expectedScript: string | null;
   actualScripts: string[];
+  verdicts: Array<'pass' | 'fail' | null>;
   runs: number;
   passed: number;
   failed: number;
@@ -325,6 +326,8 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     caseHash: item.caseHash,
     expectedScript: item.expectedScript,
     actualScripts: item.actualScripts,
+    // 人工判定由 getRunAnalysis 按 run_case_verdicts 填充；分析函数本身不查库
+    verdicts: item.actualScripts.map(() => null),
     runs: item.runs,
     passed: item.passed,
     failed: item.failed,

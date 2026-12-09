@@ -11,6 +11,7 @@ import type {
   Paginated,
   Run,
   RunAnalysisResponse,
+  SetRunVerdictInput,
   TrendCasesResponse,
   TrendResponse,
 } from '@testagent/shared';
@@ -71,6 +72,11 @@ export const api = {
   runConfig: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/config`),
   runAnalysis: (id: string) =>
     request<RunAnalysisResponse>(`/api/runs/${encodeURIComponent(id)}/analysis`),
+  setRunVerdict: (id: string, input: SetRunVerdictInput) =>
+    request<SetRunVerdictInput>(`/api/runs/${encodeURIComponent(id)}/verdicts`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
   setBaseline: (id: string) =>
     request<BaselineSnapshot>(`/api/runs/${encodeURIComponent(id)}/baseline`, {
       method: 'POST',

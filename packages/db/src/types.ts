@@ -60,6 +60,14 @@ export interface RunLogsTable {
   updated_at: Generated<Date>;
 }
 
+export interface RunCaseVerdictsTable {
+  run_id: string;
+  case_id: string;
+  run_index: number;
+  verdict: string;
+  updated_at: Date;
+}
+
 export interface Database {
   agents: AgentsTable;
   runs: RunsTable;
@@ -68,4 +76,5 @@ export interface Database {
   run_results: RunResultsTable;
   run_configs: RunConfigsTable;
   run_logs: RunLogsTable;
+  run_case_verdicts: RunCaseVerdictsTable;
 }
