@@ -3,11 +3,15 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
   Button,
+  Col,
   Form,
   Input,
   InputNumber,
   Modal,
+  Popconfirm,
+  Row,
   Select,
+  Space,
   Table,
   Typography,
   type TableProps,
@@ -18,10 +22,167 @@ import { api } from '../api';
 
 const PAGE_SIZE = 20;
 
+const SEVERITY_OPTIONS = ['P0', 'P1', 'P2', 'P3'].map((value) => ({ value, label: value }));
+
+/** 结构化表单覆盖的字段；其余字段通过「高级 JSON」原样保留 */
+const STRUCTURED_KEYS = new Set([
+  'id',
+  'suite',
+  'query',
+  'title',
+  'severity',
+  'repeat',
+  'tags',
+  'expected_contains',
+  'forbidden',
+  'expected_tool',
+  'expected_tool_args',
+  'expected_strategy_code',
+  'expected_facts',
+  'expected_script',
+  'source',
+]);
+
 interface RunFormValues {
   agentId: string;
   repeat: number;
   note?: string;
+}
+
+interface CaseFormValues {
+  suite: string;
+  id: string;
+  query: string;
+  title?: string;
+  severity: string;
+  repeat: number;
+  tags?: string[];
+  expected_contains?: string[];
+  forbidden?: string[];
+  expected_tool?: string;
+  expected_tool_args?: string;
+  expected_strategy_code?: string;
+  expected_facts?: string;
+  expected_script?: string;
+  source?: string;
+  advanced?: string;
+}
+
+function splitList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value ?? '')
+    .split(/[\n,，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function jsonText(value: unknown): string {
+  return value === undefined ? '' : JSON.stringify(value, null, 2);
+}
+
+function parseJson(raw: string | undefined, label: string): unknown {
+  const text = (raw ?? '').trim();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new Error(`${label} JSON 格式错误：${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+function pickAdvanced(record: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !STRUCTURED_KEYS.has(key)));
+}
+
+function recordToForm(row: CaseItem): CaseFormValues {
+  const record = row.record;
+  const advanced = pickAdvanced(record);
+  return {
+    suite: row.suite,
+    id: row.id,
+    query: String(record.query ?? ''),
+    title: record.title === undefined ? '' : String(record.title),
+    severity: String(record.severity ?? 'P2').toUpperCase(),
+    repeat: Number(record.repeat ?? 1) || 1,
+    tags: splitList(record.tags),
+    expected_contains: splitList(record.expected_contains),
+    forbidden: splitList(record.forbidden),
+    expected_tool: record.expected_tool === undefined ? '' : String(record.expected_tool),
+    expected_tool_args: jsonText(record.expected_tool_args ?? {}),
+    expected_strategy_code:
+      record.expected_strategy_code === undefined ? '' : String(record.expected_strategy_code),
+    expected_facts: jsonText(record.expected_facts ?? []),
+    expected_script: record.expected_script === undefined ? '' : String(record.expected_script),
+    source: record.source === undefined ? '' : String(record.source),
+    advanced: Object.keys(advanced).length ? JSON.stringify(advanced, null, 2) : '',
+  };
+}
+
+function formToRecord(values: CaseFormValues): Record<string, unknown> {
+  const advanced = parseJson(values.advanced, '高级字段');
+  if (
+    advanced !== undefined &&
+    (!advanced || typeof advanced !== 'object' || Array.isArray(advanced))
+  ) {
+    throw new Error('高级字段必须是 JSON 对象');
+  }
+
+  const record: Record<string, unknown> = { ...(advanced as Record<string, unknown> | undefined) };
+  record.id = values.id.trim();
+  record.suite = values.suite;
+  record.query = values.query.trim();
+  record.severity = values.severity;
+  record.repeat = values.repeat;
+
+  const title = values.title?.trim();
+  if (title) record.title = title;
+  else delete record.title;
+
+  const tags = (values.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
+  if (tags.length) record.tags = tags;
+  else delete record.tags;
+
+  const forbidden = (values.forbidden ?? []).map((item) => item.trim()).filter(Boolean);
+  if (forbidden.length) record.forbidden = forbidden;
+  else delete record.forbidden;
+
+  const source = values.source?.trim();
+  if (source) record.source = source;
+  else delete record.source;
+
+  if (values.suite === 'smoke') {
+    const contains = (values.expected_contains ?? []).map((item) => item.trim()).filter(Boolean);
+    if (contains.length) record.expected_contains = contains;
+    else delete record.expected_contains;
+  } else {
+    const tool = values.expected_tool?.trim();
+    if (tool) record.expected_tool = tool;
+    else delete record.expected_tool;
+
+    const strategy = values.expected_strategy_code?.trim();
+    if (strategy) record.expected_strategy_code = strategy;
+    else delete record.expected_strategy_code;
+
+    const script = values.expected_script?.trim();
+    if (script) record.expected_script = script;
+    else delete record.expected_script;
+
+    const toolArgs = parseJson(values.expected_tool_args, '工具参数');
+    if (toolArgs !== undefined) {
+      if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+        throw new Error('工具参数必须是 JSON 对象');
+      }
+      record.expected_tool_args = toolArgs;
+    }
+
+    const facts = parseJson(values.expected_facts, '预期事实');
+    if (facts !== undefined) {
+      if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
+      record.expected_facts = facts;
+    }
+  }
+
+  return record;
 }
 
 export default function CasesPage() {
@@ -29,12 +190,15 @@ export default function CasesPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const [page, setPage] = useState(1);
+  const [suiteFilter, setSuiteFilter] = useState<string | undefined>();
   const [runCase, setRunCase] = useState<CaseItem | null>(null);
-  const [form] = Form.useForm<RunFormValues>();
+  const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; row?: CaseItem } | null>(null);
+  const [runForm] = Form.useForm<RunFormValues>();
+  const [caseForm] = Form.useForm<CaseFormValues>();
 
   const cases = useQuery({
-    queryKey: ['cases', page],
-    queryFn: () => api.cases({ page, pageSize: PAGE_SIZE }),
+    queryKey: ['cases', page, suiteFilter],
+    queryFn: () => api.cases({ page, pageSize: PAGE_SIZE, suite: suiteFilter }),
   });
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
@@ -46,6 +210,17 @@ export default function CasesPage() {
     }
     return map;
   }, [meta.data]);
+
+  const suiteOptions = useMemo(
+    () =>
+      (meta.data?.suites ?? []).map((suite) => ({
+        value: suite,
+        label: typeBySuite.get(suite)?.label ?? suite,
+      })),
+    [meta.data, typeBySuite],
+  );
+
+  const editorSuite = Form.useWatch('suite', caseForm) ?? editor?.row?.suite ?? 'smoke';
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
 
@@ -72,11 +247,41 @@ export default function CasesPage() {
     onSuccess: () => {
       message.success('已加入评测队列');
       setRunCase(null);
-      form.resetFields();
+      runForm.resetFields();
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
       navigate('/runs');
     },
     onError: (error: Error) => message.error('发起运行失败：' + error.message),
+  });
+
+  const saveCase = useMutation({
+    mutationFn: (input: {
+      mode: 'create' | 'edit';
+      suite: string;
+      id: string;
+      record: Record<string, unknown>;
+    }) => {
+      if (input.mode === 'edit') {
+        return api.updateCase(input.suite, input.id, { record: input.record });
+      }
+      return api.createCase({ suite: input.suite, record: input.record });
+    },
+    onSuccess: (item) => {
+      message.success(`已保存用例 ${item.id}`);
+      setEditor(null);
+      caseForm.resetFields();
+      void queryClient.invalidateQueries({ queryKey: ['cases'] });
+    },
+    onError: (error: Error) => message.error('保存用例失败：' + error.message),
+  });
+
+  const removeCase = useMutation({
+    mutationFn: (row: CaseItem) => api.deleteCase(row.suite, row.id),
+    onSuccess: (_data, row) => {
+      message.success(`已删除用例 ${row.id}`);
+      void queryClient.invalidateQueries({ queryKey: ['cases'] });
+    },
+    onError: (error: Error) => message.error('删除用例失败：' + error.message),
   });
 
   const openRun = (row: CaseItem): void => {
@@ -84,29 +289,93 @@ export default function CasesPage() {
       message.error(`套件 ${row.suite} 暂不支持运行`);
       return;
     }
-    form.resetFields();
+    runForm.resetFields();
     setRunCase(row);
   };
 
+  const openCreate = (): void => {
+    const suite = suiteFilter ?? suiteOptions[0]?.value ?? 'smoke';
+    caseForm.resetFields();
+    caseForm.setFieldsValue({
+      suite,
+      id: '',
+      query: '',
+      title: '',
+      severity: 'P2',
+      repeat: 1,
+      tags: [suite],
+      expected_tool_args: '{}',
+      expected_facts: '[]',
+      advanced: '',
+    });
+    setEditor({ mode: 'create' });
+  };
+
+  const openEdit = (row: CaseItem): void => {
+    caseForm.resetFields();
+    caseForm.setFieldsValue(recordToForm(row));
+    setEditor({ mode: 'edit', row });
+  };
+
+  const submitCase = (): void => {
+    caseForm
+      .validateFields()
+      .then((values) => {
+        try {
+          const record = formToRecord(values);
+          const mode = editor?.mode ?? 'create';
+          saveCase.mutate({
+            mode,
+            suite: values.suite,
+            id: editor?.row?.id ?? String(record.id ?? ''),
+            record,
+          });
+        } catch (error) {
+          message.error(error instanceof Error ? error.message : String(error));
+        }
+      })
+      .catch(() => {
+        // 字段校验错误由表单自身展示
+      });
+  };
+
   const columns: TableProps<CaseItem>['columns'] = [
-    { title: '套件', dataIndex: 'suite' },
-    { title: '用例 ID', dataIndex: 'id' },
+    { title: '套件', dataIndex: 'suite', width: 150 },
+    { title: '用例 ID', dataIndex: 'id', width: 220 },
     {
-      title: '标题',
-      render: (_, row) => String(row.record.title ?? row.record.name ?? '-'),
+      title: '标题 / 输入',
+      ellipsis: true,
+      render: (_, row) => String(row.record.title ?? row.record.query ?? '-'),
     },
     {
       title: '更新时间',
       dataIndex: 'updatedAt',
+      width: 180,
       render: (value: string | null) => (value ? new Date(value).toLocaleString('zh-CN') : '-'),
     },
     {
       title: '操作',
-      width: 90,
+      width: 200,
       render: (_, row) => (
-        <Button type="link" size="small" onClick={() => openRun(row)}>
-          运行
-        </Button>
+        <Space size={0}>
+          <Button type="link" size="small" onClick={() => openRun(row)}>
+            运行
+          </Button>
+          <Button type="link" size="small" onClick={() => openEdit(row)}>
+            编辑
+          </Button>
+          <Popconfirm
+            title={`删除用例 ${row.id}？`}
+            description="删除后下一轮评测不再包含它；旧基线对比会标记为缺失。"
+            okText="删除"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => removeCase.mutate(row)}
+          >
+            <Button type="link" size="small" danger>
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
       ),
     },
   ];
@@ -117,6 +386,22 @@ export default function CasesPage() {
         <Typography.Title level={4} style={{ margin: 0 }}>
           评测集
         </Typography.Title>
+        <Space wrap>
+          <Select
+            allowClear
+            placeholder="全部套件"
+            style={{ width: 200 }}
+            value={suiteFilter}
+            onChange={(value: string | undefined) => {
+              setSuiteFilter(value);
+              setPage(1);
+            }}
+            options={suiteOptions}
+          />
+          <Button type="primary" onClick={openCreate}>
+            新建用例
+          </Button>
+        </Space>
       </div>
       <Table<CaseItem>
         rowKey={(row) => `${row.suite}/${row.id}`}
@@ -137,14 +422,14 @@ export default function CasesPage() {
         open={Boolean(runCase)}
         onCancel={() => {
           setRunCase(null);
-          form.resetFields();
+          runForm.resetFields();
         }}
-        onOk={() => form.submit()}
+        onOk={() => runForm.submit()}
         confirmLoading={createRun.isPending}
         okText="开始运行"
       >
         <Form
-          form={form}
+          form={runForm}
           layout="vertical"
           initialValues={{ repeat: 1 }}
           onFinish={(values) => createRun.mutate(values)}
@@ -169,6 +454,118 @@ export default function CasesPage() {
           </Form.Item>
           <Typography.Text type="secondary">
             单用例运行不能设为基线；结果仍会写入趋势。
+          </Typography.Text>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={editor?.mode === 'edit' ? `编辑用例 ${editor.row?.id ?? ''}` : '新建用例'}
+        open={Boolean(editor)}
+        width={860}
+        destroyOnHidden
+        confirmLoading={saveCase.isPending}
+        okText="保存"
+        onOk={submitCase}
+        onCancel={() => {
+          setEditor(null);
+          caseForm.resetFields();
+        }}
+      >
+        <Form form={caseForm} layout="vertical">
+          <Row gutter={16}>
+            <Col span={6}>
+              <Form.Item name="suite" label="套件" rules={[{ required: true }]}>
+                <Select options={suiteOptions} disabled={editor?.mode === 'edit'} />
+              </Form.Item>
+            </Col>
+            <Col span={10}>
+              <Form.Item
+                name="id"
+                label="用例 ID"
+                rules={[
+                  { required: true, message: '用例 ID 必填' },
+                  {
+                    pattern: /^[A-Za-z0-9._-]+$/,
+                    message: '只能包含字母、数字、点、下划线和短横线',
+                  },
+                ]}
+              >
+                <Input
+                  disabled={editor?.mode === 'edit'}
+                  placeholder={
+                    editorSuite === 'collection-agent'
+                      ? '例如 col-agent-fraud-002'
+                      : '例如 smoke-idempotent-004'
+                  }
+                />
+              </Form.Item>
+            </Col>
+            <Col span={4}>
+              <Form.Item name="severity" label="级别" rules={[{ required: true }]}>
+                <Select options={SEVERITY_OPTIONS} />
+              </Form.Item>
+            </Col>
+            <Col span={4}>
+              <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
+                <InputNumber min={1} max={5} style={{ width: '100%' }} />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Form.Item name="title" label="标题">
+            <Input placeholder="可选" />
+          </Form.Item>
+          <Form.Item name="tags" label="标签">
+            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+          </Form.Item>
+          <Form.Item
+            name="query"
+            label="输入（query）"
+            rules={[{ required: true, message: '输入不能为空' }]}
+          >
+            <Input.TextArea rows={3} />
+          </Form.Item>
+
+          {editorSuite === 'smoke' ? (
+            <Form.Item name="expected_contains" label="回答必须包含（任一命中）">
+              <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+            </Form.Item>
+          ) : (
+            <>
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item name="expected_tool" label="预期工具">
+                    <Input placeholder="例如 recommend_collection_script" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item name="expected_strategy_code" label="预期策略编码">
+                    <Input placeholder="例如 ST_FRAUD_RISK" />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Form.Item name="expected_tool_args" label="工具参数（JSON）">
+                <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
+              </Form.Item>
+              <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
+                <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
+              </Form.Item>
+              <Form.Item name="expected_script" label="参考话术（LLM judge 参考）">
+                <Input.TextArea rows={4} />
+              </Form.Item>
+            </>
+          )}
+          <Form.Item name="forbidden" label="禁止出现">
+            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+          </Form.Item>
+          <Form.Item name="source" label="来源">
+            <Input placeholder="可选" />
+          </Form.Item>
+
+          <Form.Item name="advanced" label="高级字段（JSON，未在表单中的字段原样保留）">
+            <Input.TextArea rows={4} placeholder='{"expected_behavior":"answer"}' />
+          </Form.Item>
+          <Typography.Text type="secondary">
+            保存后立即生效：下一次运行使用新用例；已完成的运行与基线是快照，不受影响。
           </Typography.Text>
         </Form>
       </Modal>

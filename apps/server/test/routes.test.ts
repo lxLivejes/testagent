@@ -273,6 +273,89 @@ describe('运行接口契约（fake db）', () => {
     expect(missing.json().message).toContain('suite');
   });
 
+  it('用例 CRUD：新建归一化、重复 409、更新/删除与不存在 404', async () => {
+    const payload = {
+      suite: 'smoke',
+      record: {
+        id: 'smoke-new',
+        query: '新问题',
+        tags: 'smoke,新增',
+        severity: 'p1',
+        expected_contains: 'a,b',
+      },
+    };
+
+    const created = await app.inject({ method: 'POST', url: '/api/cases', payload });
+    expect(created.statusCode).toBe(201);
+    expect(created.json().data.record).toMatchObject({
+      id: 'smoke-new',
+      suite: 'smoke',
+      query: '新问题',
+      tags: ['smoke', '新增'],
+      severity: 'P1',
+      expected_contains: ['a', 'b'],
+      repeat: 1,
+    });
+    expect(store.cases.some((row) => row.id === 'smoke-new')).toBe(true);
+
+    const duplicate = await app.inject({ method: 'POST', url: '/api/cases', payload });
+    expect(duplicate.statusCode).toBe(409);
+    expect(duplicate.json().error).toBe('CONFLICT');
+
+    const invalid = await app.inject({
+      method: 'POST',
+      url: '/api/cases',
+      payload: { suite: 'smoke', record: { id: 'no-query' } },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().message).toContain('query');
+
+    const unknownSuite = await app.inject({
+      method: 'POST',
+      url: '/api/cases',
+      payload: { suite: 'nope', record: { id: 'x', query: 'q' } },
+    });
+    expect(unknownSuite.statusCode).toBe(400);
+    expect(unknownSuite.json().message).toContain('suite');
+
+    const updated = await app.inject({
+      method: 'PUT',
+      url: '/api/cases/smoke/smoke-new',
+      payload: { record: { id: 'ignored', query: '更新后', severity: 'P0' } },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json().data.record).toMatchObject({
+      id: 'smoke-new',
+      query: '更新后',
+      severity: 'P0',
+    });
+
+    const missingUpdate = await app.inject({
+      method: 'PUT',
+      url: '/api/cases/smoke/not-exist',
+      payload: { record: { id: 'not-exist', query: 'q' } },
+    });
+    expect(missingUpdate.statusCode).toBe(404);
+    expect(missingUpdate.json().error).toBe('NOT_FOUND');
+
+    const removed = await app.inject({ method: 'DELETE', url: '/api/cases/smoke/smoke-new' });
+    expect(removed.statusCode).toBe(200);
+    expect(removed.json().data).toEqual({ suite: 'smoke', id: 'smoke-new' });
+    expect(store.cases.some((row) => row.id === 'smoke-new')).toBe(false);
+
+    const removedAgain = await app.inject({ method: 'DELETE', url: '/api/cases/smoke/smoke-new' });
+    expect(removedAgain.statusCode).toBe(404);
+  });
+
+  it('用例列表支持 suite 过滤', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/cases?suite=smoke&pageSize=100' });
+    expect(res.statusCode).toBe(200);
+    const data = res.json().data;
+    expect(data.items.length).toBeGreaterThan(0);
+    expect(data.items.every((item: { suite: string }) => item.suite === 'smoke')).toBe(true);
+    expect(data.total).toBe(data.items.length);
+  });
+
   it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/meta' });
     expect(res.statusCode).toBe(200);

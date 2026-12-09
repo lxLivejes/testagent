@@ -1,19 +1,120 @@
-import type { Kysely } from 'kysely';
+import type { Kysely, Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
-import type { CaseItem, Paginated } from '@testagent/shared';
+import type { CaseInput, CaseItem, Paginated } from '@testagent/shared';
+import { conflict, notFound, validation } from '../../errors.js';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
+
+type CaseRow = Selectable<Database['cases']>;
+
+/**
+ * 用例读写的归一化规则（参考旧项目 eval-external 的 case-store）：
+ * - query 必填；id 只允许安全字符，更新时 id/suite 以路径为准不可改；
+ * - tags 缺省 untagged；severity 缺省 P2；repeat 限制 1–5；
+ * - 列表/包含类字段统一成字符串数组，空值从 record 中删除；
+ * - 未在表单中的字段原样保留（高级 JSON），保证历史字段不丢。
+ */
+
+export interface CaseListQuery extends PaginationQuery {
+  suite?: string;
+}
+
+function toCaseItem(row: CaseRow): CaseItem {
+  return {
+    suite: row.suite,
+    id: row.id,
+    sortOrder: row.sort_order,
+    record: (row.record as Record<string, unknown>) ?? {},
+    updatedAt: row.updated_at ? row.updated_at.toISOString() : null,
+  };
+}
+
+function splitList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  return String(value ?? '')
+    .split(/[\n,，]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** 归一化 record；校验失败抛 VALIDATION_ERROR，由全局 handler 输出 400 */
+export function normalizeCaseRecord(
+  suite: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const id = String(input.id ?? '').trim();
+  if (!id) throw validation('record.id: 用例 ID 必填');
+  if (!/^[A-Za-z0-9._-]+$/.test(id)) {
+    throw validation('record.id: 只能包含字母、数字、点、下划线和短横线');
+  }
+  const query = String(input.query ?? '').trim();
+  if (!query) throw validation('record.query: 输入不能为空');
+
+  const record: Record<string, unknown> = { ...input, id, suite, query };
+
+  const tags = splitList(input.tags);
+  record.tags = tags.length ? tags : ['untagged'];
+
+  const severity = String(input.severity ?? 'P2')
+    .trim()
+    .toUpperCase();
+  record.severity = /^P[0-3]$/.test(severity) ? severity : 'P2';
+
+  const repeat = Number(input.repeat);
+  record.repeat = Number.isFinite(repeat) ? Math.min(5, Math.max(1, Math.trunc(repeat))) : 1;
+
+  for (const key of ['title', 'source', 'expected_tool', 'expected_strategy_code'] as const) {
+    if (input[key] === undefined) continue;
+    const value = String(input[key]).trim();
+    if (value) record[key] = value;
+    else delete record[key];
+  }
+
+  for (const key of ['expected_contains', 'forbidden'] as const) {
+    if (input[key] === undefined) continue;
+    const list = splitList(input[key]);
+    if (list.length) record[key] = list;
+    else delete record[key];
+  }
+
+  if (input.expected_script !== undefined) {
+    const script = String(input.expected_script).trim();
+    if (script) record.expected_script = script;
+    else delete record.expected_script;
+  }
+
+  if (input.expected_tool_args !== undefined) {
+    if (!isPlainObject(input.expected_tool_args)) {
+      throw validation('record.expected_tool_args: 必须是 JSON 对象');
+    }
+    record.expected_tool_args = input.expected_tool_args;
+  }
+
+  if (input.expected_facts !== undefined) {
+    if (!Array.isArray(input.expected_facts)) {
+      throw validation('record.expected_facts: 必须是数组');
+    }
+    record.expected_facts = input.expected_facts
+      .map((item) => (Array.isArray(item) ? splitList(item) : String(item ?? '').trim()))
+      .filter((item) => item.length > 0);
+  }
+
+  return record;
+}
 
 export async function listCases(
   db: Kysely<Database>,
-  query: PaginationQuery,
+  query: CaseListQuery,
 ): Promise<Paginated<CaseItem>> {
+  let base = db.selectFrom('cases');
+  if (query.suite) base = base.where('suite', '=', query.suite);
+
   const [countRow, rows] = await Promise.all([
-    db
-      .selectFrom('cases')
-      .select((eb) => eb.fn.countAll().as('count'))
-      .executeTakeFirst(),
-    db
-      .selectFrom('cases')
+    base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),
+    base
       .selectAll()
       .orderBy('suite', 'asc')
       .orderBy('sort_order', 'asc')
@@ -23,15 +124,90 @@ export async function listCases(
   ]);
 
   return {
-    items: rows.map((row) => ({
-      suite: row.suite,
-      id: row.id,
-      sortOrder: row.sort_order,
-      record: (row.record as Record<string, unknown>) ?? {},
-      updatedAt: row.updated_at ? row.updated_at.toISOString() : null,
-    })),
+    items: rows.map(toCaseItem),
     total: Number(countRow?.count ?? 0),
     page: query.page,
     pageSize: query.pageSize,
   };
+}
+
+async function getCaseRow(
+  db: Kysely<Database>,
+  suite: string,
+  id: string,
+): Promise<CaseRow | undefined> {
+  return db
+    .selectFrom('cases')
+    .selectAll()
+    .where('suite', '=', suite)
+    .where('id', '=', id)
+    .executeTakeFirst();
+}
+
+export async function createCase(db: Kysely<Database>, input: CaseInput): Promise<CaseItem> {
+  const record = normalizeCaseRecord(input.suite, input.record);
+  const id = String(record.id);
+
+  if (await getCaseRow(db, input.suite, id)) {
+    throw conflict(`用例已存在：${input.suite}/${id}`);
+  }
+
+  const maxRow = await db
+    .selectFrom('cases')
+    .select((eb) => eb.fn.max('sort_order').as('max'))
+    .where('suite', '=', input.suite)
+    .executeTakeFirst();
+  const sortOrder = Number(maxRow?.max ?? -1) + 1;
+
+  const row = await db
+    .insertInto('cases')
+    .values({
+      suite: input.suite,
+      id,
+      sort_order: sortOrder,
+      record,
+      updated_at: new Date(),
+    })
+    .returningAll()
+    .executeTakeFirstOrThrow();
+
+  return toCaseItem(row);
+}
+
+export async function updateCase(
+  db: Kysely<Database>,
+  suite: string,
+  id: string,
+  input: { record: Record<string, unknown> },
+): Promise<CaseItem> {
+  if (!(await getCaseRow(db, suite, id))) {
+    throw notFound(`用例不存在：${suite}/${id}`);
+  }
+  const record = normalizeCaseRecord(suite, { ...input.record, id });
+
+  const row = await db
+    .updateTable('cases')
+    .set({ record, updated_at: new Date() })
+    .where('suite', '=', suite)
+    .where('id', '=', id)
+    .returningAll()
+    .executeTakeFirst();
+  if (!row) throw notFound(`用例不存在：${suite}/${id}`);
+
+  return toCaseItem(row);
+}
+
+export async function deleteCase(
+  db: Kysely<Database>,
+  suite: string,
+  id: string,
+): Promise<{ suite: string; id: string }> {
+  const row = await db
+    .deleteFrom('cases')
+    .where('suite', '=', suite)
+    .where('id', '=', id)
+    .returning(['suite', 'id'])
+    .executeTakeFirst();
+  if (!row) throw notFound(`用例不存在：${suite}/${id}`);
+  return { suite: row.suite, id: row.id };
 }

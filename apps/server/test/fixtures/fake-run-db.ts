@@ -61,6 +61,12 @@ function lastParam(params: readonly unknown[]): unknown {
   return params[params.length - 1];
 }
 
+/** 从 where/update 子句里取 `"col" = $N` 的参数下标（0 基），没有返回 -1 */
+function paramIndex(sql: string, column: string): number {
+  const match = sql.match(new RegExp(`"${column}"\\s*=\\s*\\$(\\d+)`));
+  return match ? parseInt(match[1]!, 10) - 1 : -1;
+}
+
 /**
  * 内存型 Kysely：查询按 SQL 形态返回预置数据，记录所有 SQL 写入，
  * 供 Runner 测试（成功/失败/取消/超时/缺二进制）与日志断言使用。
@@ -131,13 +137,55 @@ class RecordingRunDriver implements Driver {
       const id = lastParam(compiled.parameters);
       return { rows: id ? this.store.agents.filter((row) => row.id === String(id)) : [] };
     }
-    if (/from "cases"/.test(compiled.sql)) {
-      const suite = lastParam(compiled.parameters);
-      return {
-        rows: suite
-          ? this.store.cases.filter((row) => row.suite === String(suite))
-          : this.store.cases,
+    if (/insert into ["']cases["']?/.test(compiled.sql)) {
+      // 列顺序与 service 的 values 对象一致：suite / id / sort_order / record / updated_at
+      const [suite, id, sortOrder, record, updatedAt] = compiled.parameters;
+      const row: CaseRowLike = {
+        suite: String(suite),
+        id: String(id),
+        sort_order: Number(sortOrder),
+        record,
+        updated_at: (updatedAt as Date | undefined) ?? new Date(),
       };
+      this.store.cases.push(row);
+      return { rows: [row] };
+    }
+    if (/update ["']cases["']?/.test(compiled.sql)) {
+      return this.applyCaseUpdate(compiled);
+    }
+    if (/delete from ["']cases["']?/.test(compiled.sql)) {
+      const suite = String(compiled.parameters[0]);
+      const id = String(compiled.parameters[1]);
+      const index = this.store.cases.findIndex((row) => row.suite === suite && row.id === id);
+      if (index < 0) return { rows: [] };
+      const [removed] = this.store.cases.splice(index, 1);
+      return { rows: removed ? [{ suite: removed.suite, id: removed.id }] : [] };
+    }
+    if (/from ["']cases["']?/.test(compiled.sql)) {
+      let rows = this.store.cases.slice();
+      const suiteIdx = paramIndex(compiled.sql, 'suite');
+      if (suiteIdx >= 0) {
+        rows = rows.filter((row) => row.suite === String(compiled.parameters[suiteIdx]));
+      }
+      const idIdx = paramIndex(compiled.sql, 'id');
+      if (idIdx >= 0) {
+        rows = rows.filter((row) => row.id === String(compiled.parameters[idIdx]));
+      }
+      if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
+      if (/max\(/i.test(compiled.sql)) {
+        const max = rows.reduce((acc, row) => Math.max(acc, row.sort_order), -1);
+        return { rows: [{ max: rows.length ? max : null }] };
+      }
+      rows.sort((a, b) => a.suite.localeCompare(b.suite) || a.sort_order - b.sort_order);
+      const limitMatch = compiled.sql.match(/limit \$(\d+)/i);
+      const offsetMatch = compiled.sql.match(/offset \$(\d+)/i);
+      const limit = limitMatch
+        ? Number(compiled.parameters[parseInt(limitMatch[1]!, 10) - 1])
+        : rows.length;
+      const offset = offsetMatch
+        ? Number(compiled.parameters[parseInt(offsetMatch[1]!, 10) - 1])
+        : 0;
+      return { rows: rows.slice(offset, offset + limit) };
     }
     if (/insert into ["']run_configs["']?/.test(compiled.sql)) {
       // 记录落库的 run_id，供测试断言配置按运行落库
@@ -226,6 +274,39 @@ class RecordingRunDriver implements Driver {
         if (idx >= 0) this.store.runs[idx] = updated;
         return updated;
       });
+    return { rows: applied };
+  }
+
+  /** update "cases" set "record" = $n … where "suite" = $n and "id" = $n */
+  private applyCaseUpdate(compiled: { sql: string; parameters: readonly unknown[] }): {
+    rows: unknown[];
+  } {
+    const setIdx = compiled.sql.indexOf('set ');
+    if (setIdx < 0) return { rows: [] };
+    const rest = compiled.sql.slice(setIdx + 4);
+    const whereIdx = rest.indexOf(' where ');
+    const whereClause = whereIdx >= 0 ? rest.slice(whereIdx + 6) : '';
+    const setClause = (whereIdx >= 0 ? rest.slice(0, whereIdx) : rest).trim();
+
+    const setPairs = new Map<string, number>();
+    for (const m of setClause.matchAll(/"(\w+)"\s*=\s*\$(\d+)/g)) {
+      setPairs.set(m[1], parseInt(m[2], 10) - 1);
+    }
+    const suiteIdx = paramIndex(whereClause, 'suite');
+    const idIdx = paramIndex(whereClause, 'id');
+    if (suiteIdx < 0 || idIdx < 0) return { rows: [] };
+    const suite = String(compiled.parameters[suiteIdx]);
+    const id = String(compiled.parameters[idIdx]);
+
+    const applied: CaseRowLike[] = [];
+    this.store.cases = this.store.cases.map((row) => {
+      if (row.suite !== suite || row.id !== id) return row;
+      const next: Record<string, unknown> = { ...row };
+      for (const [column, paramIdx] of setPairs) next[column] = compiled.parameters[paramIdx];
+      const updated = next as unknown as CaseRowLike;
+      applied.push(updated);
+      return updated;
+    });
     return { rows: applied };
   }
 }

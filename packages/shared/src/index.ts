@@ -143,6 +143,12 @@ export interface CaseItem {
   updatedAt: string | null;
 }
 
+/** 新建用例：id/suite 在 record 内，服务端归一化后写入 cases 表 */
+export interface CaseInput {
+  suite: string;
+  record: Record<string, unknown>;
+}
+
 export interface BaselineItem {
   type: string;
   runId: string;

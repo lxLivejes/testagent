@@ -3,6 +3,7 @@ import type {
   AgentPublic,
   BaselineItem,
   BaselineSnapshot,
+  CaseInput,
   CaseItem,
   CreateRunInput,
   HealthResponse,
@@ -18,10 +19,12 @@ type ApiResponse<T> =
   { success: true; data: T } | { success: false; error: string; message: string };
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  // 无 body 的 DELETE 不能带 JSON Content-Type，否则 Fastify 会按空 JSON body 返回 400
+  const hasBody = init?.body !== undefined;
   const res = await fetch(path, {
     ...init,
     headers: {
-      'Content-Type': 'application/json',
+      ...(hasBody ? { 'Content-Type': 'application/json' } : {}),
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
@@ -90,12 +93,25 @@ export const api = {
   deleteAgent: (id: string) =>
     request<{ id: string }>(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  cases: (params: { page?: number; pageSize?: number } = {}) => {
+  cases: (params: { page?: number; pageSize?: number; suite?: string } = {}) => {
     const query = new URLSearchParams();
     if (params.page) query.set('page', String(params.page));
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
+    if (params.suite) query.set('suite', params.suite);
     return request<Paginated<CaseItem>>(`/api/cases?${query.toString()}`);
   },
+  createCase: (input: CaseInput) =>
+    request<CaseItem>('/api/cases', { method: 'POST', body: JSON.stringify(input) }),
+  updateCase: (suite: string, id: string, input: Pick<CaseInput, 'record'>) =>
+    request<CaseItem>(`/api/cases/${encodeURIComponent(suite)}/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteCase: (suite: string, id: string) =>
+    request<{ suite: string; id: string }>(
+      `/api/cases/${encodeURIComponent(suite)}/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
   baselines: (params: { page?: number; pageSize?: number } = {}) => {
     const query = new URLSearchParams();
     if (params.page) query.set('page', String(params.page));
