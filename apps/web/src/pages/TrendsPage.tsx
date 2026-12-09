@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Card, Empty, Select, Space, Typography } from 'antd';
 import * as echarts from 'echarts';
 import type { TrendCaseMeta, TrendPoint } from '@testagent/shared';
+import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
 
 const DAY_OPTIONS = [7, 30, 90, 180].map((days) => ({
@@ -172,7 +173,7 @@ export default function TrendsPage() {
           if (!item || !point) return '';
           return [
             escapeHtml(item.description),
-            `${formatTime(point.createdAt)} · 运行 ${point.runId.slice(0, 8)} · ${point.partial ? '部分运行' : '完整运行'}`,
+            `${formatTime(point.createdAt)} · 运行 ${formatRunNumber(point.runSeq)} · ${point.partial ? '部分运行' : '完整运行'}`,
             `质量分：${value.toFixed(1)}`,
           ].join('<br/>');
         },

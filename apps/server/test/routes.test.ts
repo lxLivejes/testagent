@@ -151,7 +151,26 @@ describe('运行接口契约（fake db）', () => {
     expect(res.statusCode).toBe(201);
     expect(res.json().success).toBe(true);
     expect(res.json().data.id).toBeTruthy();
+    expect(res.json().data.seq).toBe(1);
     expect(res.json().data.caseIds).toEqual(['smoke-1']);
+  });
+
+  it('每次发起评测分配新的递增编号', async () => {
+    const before = store.runCounters?.[0]?.value ?? 0;
+    const create = () =>
+      app.inject({
+        method: 'POST',
+        url: '/api/runs',
+        payload: { type: 'demo', note: '编号测试', repeat: 1 },
+      });
+
+    const first = await create();
+    const second = await create();
+
+    expect(first.statusCode).toBe(201);
+    expect(second.statusCode).toBe(201);
+    expect(first.json().data.seq).toBe(before + 1);
+    expect(second.json().data.seq).toBe(before + 2);
   });
 
   it('运行详情不存在返回 NOT_FOUND', async () => {
@@ -193,6 +212,7 @@ describe('运行接口契约（fake db）', () => {
   it('运行分析：无结果返回 NOT_FOUND', async () => {
     store.runs.push({
       id: 'run-no-result',
+      seq: 1,
       type: 'promptfoo',
       status: 'succeeded',
       note: '',
@@ -216,6 +236,7 @@ describe('运行接口契约（fake db）', () => {
   it('设置基线并在分析结果中返回对比', async () => {
     store.runs.push({
       id: 'run-base',
+      seq: 2,
       type: 'promptfoo',
       status: 'succeeded',
       note: '基线运行',
@@ -288,6 +309,7 @@ describe('运行接口契约（fake db）', () => {
     };
     store.runs.push({
       id: 'run-verdict',
+      seq: 3,
       type: 'promptfoo',
       status: 'succeeded',
       note: '',

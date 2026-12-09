@@ -31,6 +31,7 @@ const SEVERITY_ORDER: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 
 export interface CaseTrendRow {
   id: string;
+  seq: number;
   status: string;
   created_at: Date;
   analysis: unknown;
@@ -84,7 +85,7 @@ export async function listTrendPoints(
   const since = new Date(Date.now() - query.days * 24 * 60 * 60 * 1000);
   let base = db
     .selectFrom('runs')
-    .select(['id', 'type', 'status', 'created_at', 'analysis'])
+    .select(['id', 'seq', 'type', 'status', 'created_at', 'analysis'])
     .where('analysis', 'is not', null)
     .where('created_at', '>=', since);
   if (query.type) base = base.where('type', '=', query.type);
@@ -97,6 +98,7 @@ export async function listTrendPoints(
     if (!analysis) continue;
     points.push({
       runId: row.id,
+      runSeq: row.seq,
       type: row.type,
       status: row.status,
       createdAt: row.created_at.toISOString(),
@@ -128,7 +130,7 @@ export async function listCaseTrendPoints(
   const since = new Date(Date.now() - query.days * 24 * 60 * 60 * 1000);
   const rows = await db
     .selectFrom('runs')
-    .select(['id', 'status', 'created_at', 'analysis'])
+    .select(['id', 'seq', 'status', 'created_at', 'analysis'])
     .where('analysis', 'is not', null)
     .where(sql<string>`${sql.ref('analysis')}->>'suite'`, '=', query.suite)
     .where('created_at', '>=', since)
@@ -162,6 +164,7 @@ export function buildCaseTrend(rows: CaseTrendRow[], suite: string): TrendCasesR
 
     points.push({
       runId: row.id,
+      runSeq: row.seq,
       status: row.status,
       createdAt: row.created_at.toISOString(),
       partial: analysis.partial === true,

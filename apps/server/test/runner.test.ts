@@ -48,6 +48,7 @@ function makeRunRow(
 ): RunFakeStore['runs'][number] {
   return {
     id,
+    seq: 1,
     type: 'promptfoo',
     status,
     note: '测试运行',
@@ -193,6 +194,39 @@ describe('Promptfoo Runner', () => {
       .executeTakeFirst();
     expect(finished?.error).toContain('断言失败 / 错误 1 条');
     expect(finished?.summary?.failed).toBe(1);
+  });
+
+  it('退出码 100（有用例失败）：仍解析结果，按断言失败落库并保留汇总', async () => {
+    // Promptfoo 在有用例失败时会以 100 退出，结果 JSON 仍完整；
+    // 不能按「引擎崩溃」处理，否则 summary / analysis 全部丢失。
+    const FAIL_RESULT = {
+      summary: { total: 3, passed: 2, failed: 1, errors: 0, passRate: 2 / 3 },
+      stats: { successes: 2, failures: 1, errors: 0 },
+      results: [
+        { id: '1', passed: true, success: true },
+        { id: '2', passed: true, success: true },
+        { id: '3', passed: false, success: false },
+      ],
+    };
+    process.env.FAKE_PROMPTFOO_EXIT_CODE = '100';
+    process.env.FAKE_PROMPTFOO_RESULT = JSON.stringify(FAIL_RESULT);
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-exit-100'));
+    runner.submit('run-exit-100');
+    const status = await waitForStatus(db, 'run-exit-100');
+    expect(status).toBe('failed');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-exit-100')
+      .executeTakeFirst();
+    expect(finished?.exit_code).toBe(100);
+    expect(finished?.error).toBe('断言失败 / 错误 1 条');
+    expect(finished?.summary).toMatchObject({ total: 3, passed: 2, failed: 1, errors: 0 });
+    // 结果文件可解析，分析摘要也要落库（趋势与用例维度依赖它）
+    expect(finished?.analysis).not.toBeNull();
   });
 
   it('非零退出：状态为 failed 且退出码落库', async () => {

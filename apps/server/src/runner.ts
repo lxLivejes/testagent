@@ -6,6 +6,7 @@ import type { Kysely } from 'kysely';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '@testagent/db';
 import type { RunAnalysisSnapshot, RunTypeInfo } from '@testagent/shared';
+import { formatRunNumber } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
 import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
@@ -83,7 +84,9 @@ class Runner {
         .where('id', '=', id)
         .where('status', '=', 'queued')
         .execute();
-      writer.append(`[${new Date().toISOString()}] run ${id} (${run.type}) started\n`);
+      writer.append(
+        `[${new Date().toISOString()}] 运行 ${formatRunNumber(run.seq)} (${run.type}) started\n`,
+      );
 
       const suite = suiteForType(run.type);
       if (run.type === 'demo') {
@@ -287,16 +290,14 @@ class Runner {
       const outcomeSignal = outcome.signal;
 
       const succeeded = true;
-      let payload: unknown | null = null;
-      let hasResult = false;
-      let summary: ResultSummary = {
-        total: null,
-        passed: null,
-        failed: null,
-        errors: null,
-        passRate: null,
-      };
-      let failedCount = 0;
+      // 先解析结果文件再按退出码归类：Promptfoo 有用例失败时以 100 退出（可用
+      // PROMPTFOO_FAILED_TEST_EXIT_CODE 改），结果 JSON 仍完整；不能把 100 当引擎崩溃，
+      // 否则汇总/分析全部丢失，页面只剩一句无信息量的退出码。
+      const json = await safeReadJson(resultPath);
+      const payload: unknown | null = outcomeError ? null : json;
+      const hasResult = payload !== null;
+      const summary: ResultSummary = summarizePromptfooResult(payload);
+      const failedCount = (summary.failed ?? 0) + (summary.errors ?? 0);
 
       let status = 'succeeded' as RunRow['status'];
       let errorMessage: string | null = null;
@@ -306,22 +307,16 @@ class Runner {
       } else if (timedOut) {
         status = 'failed';
         errorMessage = `评测超时（timeoutMs=${timeoutMs}）`;
-      } else if (outcomeCode !== 0 || outcomeError) {
+      } else if (outcomeError) {
         status = 'failed';
-        errorMessage =
-          outcomeError?.message ?? `Promptfoo 退出码 ${outcomeCode ?? '未知'}（${outcomeSignal}）`;
-      } else {
-        const json = await safeReadJson(resultPath);
-        payload = outcomeError ? null : json;
-        hasResult = payload !== null;
-        summary = summarizePromptfooResult(payload);
-        failedCount = (summary.failed ?? 0) + (summary.errors ?? 0);
-        if (hasResult && failedCount > 0) {
-          status = 'failed';
-          errorMessage = `断言失败 / 错误 ${failedCount} 条`;
-        } else {
-          errorMessage = null;
-        }
+        errorMessage = outcomeError.message;
+      } else if (hasResult && failedCount > 0) {
+        status = 'failed';
+        errorMessage = `断言失败 / 错误 ${failedCount} 条`;
+      } else if (outcomeCode !== 0) {
+        // 结果里没有失败用例但退出码非 0：按引擎错误处理，保留原始退出码便于排障
+        status = 'failed';
+        errorMessage = `Promptfoo 退出码 ${outcomeCode ?? '未知'}（${outcomeSignal}）`;
       }
 
       // 分析摘要落库，趋势图与列表直接读取，不重算 result.json

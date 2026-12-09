@@ -146,6 +146,46 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.cases[0]?.reasons).toContain('facts 缺：逾期天数');
   });
 
+  it('逐次执行保留各自的维度分、原因与得分，不与平均分混淆', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1, reference: 1 },
+      }),
+      makeRow({
+        id: 'col-1',
+        success: false,
+        failureReason: 'facts 缺：逾期天数',
+        metrics: { tool: 1, facts: 0, boundary: 1, strategy: 1, reference: 0.2 },
+        metricReasons: { facts: '0/2 事实命中' },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+    const caseItem = analysis.cases[0]!;
+
+    expect(caseItem.attempts).toHaveLength(2);
+    expect(caseItem.attempts[0]).toMatchObject({
+      index: 0,
+      success: true,
+      error: false,
+      score: 100,
+      metrics: { facts: 1 },
+    });
+    // 第 2 次：5 + 0 + 10 + 35 + 0.2*25 = 55
+    expect(caseItem.attempts[1]).toMatchObject({
+      index: 1,
+      success: false,
+      error: false,
+      score: 55,
+    });
+    expect(caseItem.attempts[1]?.metrics.facts).toBe(0);
+    expect(caseItem.attempts[1]?.metricReasons.facts).toContain('0/2 事实命中');
+    expect(caseItem.attempts[1]?.reasons).toContain('facts 缺：逾期天数');
+    // 用例级仍是两次平均 (1+0)/2，逐次明细不能反过来覆盖它
+    expect(caseItem.metrics.facts).toBe(0.5);
+  });
+
   it('未知 suite 不做维度加权', () => {
     const result = wrap([makeRow({ id: 'x-1', metrics: { tool: 1 } })]);
     const analysis = analyzePromptfooResult(result, 'smoke');

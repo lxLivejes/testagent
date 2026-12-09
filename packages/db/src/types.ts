@@ -10,6 +10,8 @@ export interface AgentsTable {
 
 export interface RunsTable {
   id: string;
+  /** 全局自增运行编号，展示为 RUN0000001；创建时从 run_counters 分配 */
+  seq: number;
   type: string;
   status: string;
   note: string;
@@ -74,6 +76,12 @@ export interface AppSettingsTable {
   updated_at: Generated<Date>;
 }
 
+/** 各类业务编号的计数器；value 在事务内自增后分配，不回收 */
+export interface RunCountersTable {
+  name: string;
+  value: number;
+}
+
 export interface Database {
   agents: AgentsTable;
   runs: RunsTable;
@@ -84,4 +92,5 @@ export interface Database {
   run_logs: RunLogsTable;
   run_case_verdicts: RunCaseVerdictsTable;
   app_settings: AppSettingsTable;
+  run_counters: RunCountersTable;
 }

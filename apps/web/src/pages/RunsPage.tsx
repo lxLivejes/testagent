@@ -20,9 +20,11 @@ import type {
   BaselineDiff,
   BaselineDiffStatus,
   Run,
+  RunAnalysisAttempt,
   RunAnalysisCase,
   RunCaseVerdict,
 } from '@testagent/shared';
+import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
 import ScriptDiff from '../components/ScriptDiff';
 
@@ -91,6 +93,17 @@ function caseReasonText(row: RunAnalysisCase): string {
   for (const [metric, score] of Object.entries(row.metrics)) {
     if (typeof score !== 'number' || !Number.isFinite(score) || score >= 1) continue;
     const reason = row.metricReasons?.[metric]?.join('；');
+    if (reason) parts.add(`${metric}：${reason}`);
+  }
+  return parts.size ? Array.from(parts).join('；') : '-';
+}
+
+/** 逐次执行的原因：只取本次失败原因与本次未满分维度，避免串到其他执行 */
+function attemptReasonText(attempt: RunAnalysisAttempt): string {
+  const parts = new Set(attempt.reasons);
+  for (const [metric, score] of Object.entries(attempt.metrics)) {
+    if (typeof score !== 'number' || !Number.isFinite(score) || score >= 1) continue;
+    const reason = attempt.metricReasons?.[metric]?.join('；');
     if (reason) parts.add(`${metric}：${reason}`);
   }
   return parts.size ? Array.from(parts).join('；') : '-';
@@ -253,9 +266,12 @@ export default function RunsPage() {
 
   const columns: TableProps<Run>['columns'] = [
     {
-      title: '运行 ID',
-      dataIndex: 'id',
-      render: (value: string) => <a onClick={() => setSelectedId(value)}>{value}</a>,
+      title: '编号',
+      dataIndex: 'seq',
+      width: 130,
+      render: (value: number, row: Run) => (
+        <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
+      ),
     },
     { title: '类型', dataIndex: 'type' },
     {
@@ -396,13 +412,83 @@ export default function RunsPage() {
     { title: '说明', dataIndex: 'reason' },
   ];
 
-  const metricRows = (row: RunAnalysisCase, weights: Record<string, number>): MetricDetail[] =>
-    Object.entries(row.metrics).map(([metric, score]) => ({
+  const metricRows = (
+    metrics: Record<string, number | null>,
+    metricReasons: Record<string, string[]> | undefined,
+    weights: Record<string, number>,
+  ): MetricDetail[] =>
+    Object.entries(metrics).map(([metric, score]) => ({
       metric,
       weight: weights[metric] ?? '-',
       score: score === null ? '-' : `${(score * 100).toFixed(0)}%`,
-      reason: row.metricReasons?.[metric]?.join('；') || '-',
+      reason: metricReasons?.[metric]?.join('；') || '-',
     }));
+
+  /** 逐次行：把用例级的判定与实际输出按 index 挂到每次执行上 */
+  interface AttemptView extends RunAnalysisAttempt {
+    verdict: RunCaseVerdict | null;
+    actualScript: string;
+  }
+
+  const attemptColumns = (caseId: string): TableProps<AttemptView>['columns'] => [
+    {
+      title: '执行',
+      dataIndex: 'index',
+      width: 80,
+      render: (value: number) => `第 ${value + 1} 次`,
+    },
+    {
+      title: '结果',
+      dataIndex: 'success',
+      width: 80,
+      render: (value: boolean, row: AttemptView) =>
+        value ? (
+          <Tag color="success">通过</Tag>
+        ) : row.error ? (
+          <Tag color="warning">错误</Tag>
+        ) : (
+          <Tag color="error">失败</Tag>
+        ),
+    },
+    {
+      title: '本次得分',
+      dataIndex: 'score',
+      width: 90,
+      render: (value: number | null) => formatPoints(value),
+    },
+    {
+      title: '人工判定',
+      dataIndex: 'verdict',
+      width: 110,
+      render: (value: RunCaseVerdict | null) => (
+        <Space size={4}>
+          {value === 'pass' ? (
+            <Tag color="success">通过</Tag>
+          ) : value === 'fail' ? (
+            <Tag color="error">失败</Tag>
+          ) : (
+            <Tag>未判定</Tag>
+          )}
+          <Typography.Link onClick={() => setJudgeCaseId(caseId)}>判定</Typography.Link>
+        </Space>
+      ),
+    },
+    {
+      title: '实际输出',
+      dataIndex: 'actualScript',
+      width: 220,
+      render: (value: string) => (
+        <Typography.Text ellipsis={{ tooltip: value || '-' }} style={{ maxWidth: 200 }}>
+          {value || '-'}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: '原因',
+      dataIndex: 'reasons',
+      render: (_value: string[], row: AttemptView) => attemptReasonText(row),
+    },
+  ];
 
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
     (type) => ({ value: type.id, label: type.label }),
@@ -526,7 +612,7 @@ export default function RunsPage() {
           setJudgeCaseId(null);
         }}
         width={900}
-        title={`运行详情 ${selectedId ?? ''}`}
+        title={`运行详情 ${detail.data ? formatRunNumber(detail.data.seq) : ''}`}
         extra={
           active && detail.data ? (
             <Button
@@ -601,15 +687,39 @@ export default function RunsPage() {
                   dataSource={analysisData.analysis.cases}
                   pagination={false}
                   expandable={{
-                    expandedRowRender: (row) => (
-                      <Table<MetricDetail>
-                        size="small"
-                        rowKey="metric"
-                        columns={metricColumns}
-                        dataSource={metricRows(row, analysisData.analysis.quality.weights)}
-                        pagination={false}
-                      />
-                    ),
+                    expandedRowRender: (row) => {
+                      const weights = analysisData.analysis.quality.weights;
+                      const attemptRows: AttemptView[] = row.attempts.map((attempt) => ({
+                        ...attempt,
+                        verdict: row.verdicts[attempt.index] ?? null,
+                        actualScript: row.actualScripts[attempt.index] ?? '',
+                      }));
+                      return (
+                        <Table<AttemptView>
+                          size="small"
+                          rowKey={(attempt) => `${row.id}:${attempt.index}`}
+                          columns={attemptColumns(row.id)}
+                          dataSource={attemptRows}
+                          pagination={false}
+                          expandable={{
+                            // 维度明细按「本次执行」展开，而不是 N 次平均
+                            expandedRowRender: (attempt) => (
+                              <Table<MetricDetail>
+                                size="small"
+                                rowKey="metric"
+                                columns={metricColumns}
+                                dataSource={metricRows(
+                                  attempt.metrics,
+                                  attempt.metricReasons,
+                                  weights,
+                                )}
+                                pagination={false}
+                              />
+                            ),
+                          }}
+                        />
+                      );
+                    },
                   }}
                 />
                 {analysisData.comparison ? (

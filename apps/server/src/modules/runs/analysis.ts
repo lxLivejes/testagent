@@ -41,6 +41,18 @@ function mean(values: number[]): number | null {
   return values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
 }
 
+/** 维度分按出现次数取平均（正常每行每个维度只出现一次，兼容重复断言） */
+function finalizeMetrics(
+  metrics: Record<string, { sum: number; count: number }>,
+): Record<string, number | null> {
+  return Object.fromEntries(
+    Object.entries(metrics).map(([key, value]) => [
+      key,
+      value.count ? value.sum / value.count : null,
+    ]),
+  );
+}
+
 function percentile(values: number[], p: number): number | null {
   if (!values.length) return null;
   const sorted = values.slice().sort((a, b) => a - b);
@@ -119,6 +131,17 @@ function actualScriptOf(row: Json): string {
   return output || text(metadata.script).trim();
 }
 
+interface AttemptItem {
+  index: number;
+  success: boolean;
+  error: boolean;
+  latencyMs: number | null;
+  metrics: Record<string, { sum: number; count: number }>;
+  metricReasons: Record<string, string[]>;
+  reasons: string[];
+  score: number | null;
+}
+
 interface GroupItem {
   id: string;
   description: string;
@@ -128,6 +151,7 @@ interface GroupItem {
   caseHash: string;
   expectedScript: string | null;
   actualScripts: string[];
+  attempts: AttemptItem[];
   runs: number;
   passed: number;
   failed: number;
@@ -141,6 +165,17 @@ interface GroupItem {
   reasons: string[];
 }
 
+export interface AnalysisAttempt {
+  index: number;
+  success: boolean;
+  error: boolean;
+  score: number | null;
+  latencyMs: number | null;
+  metrics: Record<string, number | null>;
+  metricReasons: Record<string, string[]>;
+  reasons: string[];
+}
+
 export interface AnalysisCase {
   id: string;
   description: string;
@@ -150,6 +185,7 @@ export interface AnalysisCase {
   caseHash: string;
   expectedScript: string | null;
   actualScripts: string[];
+  attempts: AnalysisAttempt[];
   verdicts: Array<'pass' | 'fail' | null>;
   runs: number;
   passed: number;
@@ -246,6 +282,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
         ...meta,
         expectedScript: expectedScript || null,
         actualScripts: [],
+        attempts: [],
         runs: 0,
         passed: 0,
         failed: 0,
@@ -262,13 +299,26 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     }
     if (!item.expectedScript && expectedScript) item.expectedScript = expectedScript;
 
+    const latency = Number(row.latencyMs);
+    const errorRow = isErrorRow(row);
+    const attempt: AttemptItem = {
+      index: item.runs,
+      success: row.success === true,
+      error: errorRow,
+      latencyMs: Number.isFinite(latency) ? latency : null,
+      metrics: {},
+      metricReasons: {},
+      reasons: [],
+      score: null,
+    };
+    item.attempts.push(attempt);
+
     item.runs += 1;
     item.actualScripts.push(actualScriptOf(row));
     if (row.success === true) item.passed += 1;
-    else if (isErrorRow(row)) item.errors += 1;
+    else if (errorRow) item.errors += 1;
     else item.failed += 1;
 
-    const latency = Number(row.latencyMs);
     if (Number.isFinite(latency)) item.latencies.push(latency);
 
     const grading = isObject(row.gradingResult) ? row.gradingResult : {};
@@ -295,6 +345,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       if (metric === 'reference' && judgeError) {
         const note = `judge 失败：${judgeError}`;
         if (!item.reasons.includes(note)) item.reasons.push(note);
+        if (!attempt.reasons.includes(note)) attempt.reasons.push(note);
         continue;
       }
       const rawScore = Number(component.score);
@@ -302,10 +353,17 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       const bucket = (item.metrics[metric] ??= { sum: 0, count: 0 });
       bucket.sum += value;
       bucket.count += 1;
+      const attemptBucket = (attempt.metrics[metric] ??= { sum: 0, count: 0 });
+      attemptBucket.sum += value;
+      attemptBucket.count += 1;
       const reason = text(component.reason);
       if (reason) {
         const reasons = (item.metricReasons[metric] ??= []);
         if (!reasons.includes(reason) && reasons.length < 3) reasons.push(reason);
+        const attemptReasons = (attempt.metricReasons[metric] ??= []);
+        if (!attemptReasons.includes(reason) && attemptReasons.length < 3) {
+          attemptReasons.push(reason);
+        }
       }
     }
 
@@ -314,6 +372,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
         grading.reason || row.failureReason || (typeof row.error === 'string' ? row.error : ''),
       );
       if (reason && !item.reasons.includes(reason)) item.reasons.push(reason);
+      if (reason && !attempt.reasons.includes(reason)) attempt.reasons.push(reason);
     }
   }
 
@@ -326,6 +385,16 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     caseHash: item.caseHash,
     expectedScript: item.expectedScript,
     actualScripts: item.actualScripts,
+    attempts: item.attempts.map((attempt) => ({
+      index: attempt.index,
+      success: attempt.success,
+      error: attempt.error,
+      score: attempt.score,
+      latencyMs: attempt.latencyMs,
+      metrics: finalizeMetrics(attempt.metrics),
+      metricReasons: attempt.metricReasons,
+      reasons: attempt.reasons.slice(0, 3),
+    })),
     // 人工判定由 getRunAnalysis 按 run_case_verdicts 填充；分析函数本身不查库
     verdicts: item.actualScripts.map(() => null),
     runs: item.runs,
@@ -339,12 +408,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     p95LatencyMs: percentile(item.latencies, 0.95),
     avgScore: mean(item.scores),
     minScore: item.scores.length ? Math.min(...item.scores) : null,
-    metrics: Object.fromEntries(
-      Object.entries(item.metrics).map(([key, value]) => [
-        key,
-        value.count ? value.sum / value.count : null,
-      ]),
-    ),
+    metrics: finalizeMetrics(item.metrics),
     metricReasons: item.metricReasons,
     tokens: item.tokens,
     cost: round4(item.cost),
@@ -484,22 +548,30 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     );
   }
 
-  const caseScores = cases.map((item) => {
+  /** 按 suite 权重计算 0–1 分；缺失维度按剩余权重归一化 */
+  const weightedScore = (metrics: Record<string, number | null>): number | null => {
     let sum = 0;
     let weightSum = 0;
     for (const [name, weight] of Object.entries(weights)) {
-      const value = item.metrics[name];
+      const value = metrics[name];
       if (typeof value === 'number' && Number.isFinite(value)) {
         sum += value * weight;
         weightSum += weight;
       }
     }
     return weightSum ? sum / weightSum : null;
-  });
+  };
+
+  const caseScores = cases.map((item) => weightedScore(item.metrics));
   const scoredCases = caseScores.filter((value): value is number => value !== null);
   cases.forEach((item, index) => {
     const value = caseScores[index];
     item.score = value === null || value === undefined ? null : round(value * 100);
+    // 逐次得分与用例分同口径，便于直接比较「这一次」和「平均」
+    for (const attempt of item.attempts) {
+      const attemptScore = weightedScore(attempt.metrics);
+      attempt.score = attemptScore === null ? null : round(attemptScore * 100);
+    }
   });
 
   const qualityScore = mean(scoredCases);

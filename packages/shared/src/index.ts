@@ -95,6 +95,8 @@ export type VerdictSummary = z.infer<typeof VerdictSummarySchema>;
 
 export const RunSchema = z.object({
   id: z.string(),
+  /** 全局自增运行编号；页面展示用 formatRunNumber 格式化为 RUN0000001 */
+  seq: z.number().int().positive(),
   type: z.string(),
   status: RunStatusSchema,
   note: z.string(),
@@ -123,6 +125,11 @@ export const RunSchema = z.object({
 });
 
 export type Run = z.infer<typeof RunSchema>;
+
+/** 运行编号展示格式：RUN + 7 位序号（超过 7 位自然变长） */
+export function formatRunNumber(seq: number): string {
+  return `RUN${String(seq).padStart(7, '0')}`;
+}
 
 export const CreateRunInputSchema = z.object({
   type: z.string().min(1).default('demo'),
@@ -193,6 +200,8 @@ export interface CaseInput {
 export interface BaselineItem {
   type: string;
   runId: string;
+  /** 运行编号（RUN0000001 的序号部分） */
+  runSeq: number;
   record: Record<string, unknown>;
   createdAt: string | null;
 }
@@ -219,6 +228,23 @@ export interface RunAnalysisSummary {
   latencyP95Ms: number | null;
 }
 
+/** 单次执行（同一用例的第 N 次）的评分明细；下标与 actualScripts / verdicts 对齐 */
+export interface RunAnalysisAttempt {
+  /** 0 基，对应「第 N+1 次」 */
+  index: number;
+  success: boolean;
+  /** 该次是否以错误结束（区别于断言失败） */
+  error: boolean;
+  /** 本次得分（0–100，按实际存在的维度权重归一化） */
+  score: number | null;
+  latencyMs: number | null;
+  /** 维度得分（0–1），与用例级 metrics 口径一致，但只统计本次执行 */
+  metrics: Record<string, number | null>;
+  metricReasons: Record<string, string[]>;
+  /** 本次执行的失败 / judge 失败原因 */
+  reasons: string[];
+}
+
 export interface RunAnalysisCase {
   id: string;
   description: string;
@@ -228,6 +254,8 @@ export interface RunAnalysisCase {
   expectedScript: string | null;
   /** 每次运行提取的实际生成话术，按运行顺序 */
   actualScripts: string[];
+  /** 逐次执行明细，顺序与 actualScripts / verdicts 一致 */
+  attempts: RunAnalysisAttempt[];
   /** 与 actualScripts 下标对齐的人工判定；null 表示未判定 */
   verdicts: Array<RunCaseVerdict | null>;
   runs: number;
@@ -342,6 +370,8 @@ export interface RunAnalysisSnapshot {
 
 export interface TrendPoint {
   runId: string;
+  /** 运行编号（RUN0000001 的序号部分） */
+  runSeq: number;
   type: string;
   status: string;
   createdAt: string;
@@ -373,6 +403,8 @@ export interface TrendCaseResult {
 
 export interface TrendCasePoint {
   runId: string;
+  /** 运行编号（RUN0000001 的序号部分） */
+  runSeq: number;
   status: string;
   createdAt: string;
   partial: boolean;

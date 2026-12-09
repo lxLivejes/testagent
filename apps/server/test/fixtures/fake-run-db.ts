@@ -9,6 +9,7 @@ import {
 
 export interface RunRowLike {
   id: string;
+  seq: number;
   type: string;
   status: string;
   note: string;
@@ -54,6 +55,8 @@ export interface RunFakeStore {
   cases: CaseRowLike[];
   runConfigIds: string[];
   writes: Write[];
+  /** 编号计数器；未设置时按 value=0 初始化 */
+  runCounters?: Array<{ name: string; value: number }>;
   runResults?: Array<{ run_id: string; result: unknown; created_at: Date }>;
   baselines?: Array<{ type: string; run_id: string; record: unknown; created_at: Date }>;
   settings?: SettingRowLike[];
@@ -113,37 +116,62 @@ class RecordingRunDriver implements Driver {
 
   private rowsFor(compiled: { sql: string; parameters: readonly unknown[] }): { rows: unknown[] } {
     if (/insert into ["']runs["']?/.test(compiled.sql)) {
-      // returningAll：构造本次插入的 runs 行并写入 store，再返回，保持 Kysely returning 语义一致
+      // returningAll：按 SQL 的列顺序映射参数，构造本次插入的行并写回 store
       const params = compiled.parameters;
+      const columns = this.insertColumns(compiled.sql);
+      const values = new Map(columns.map((column, index) => [column, params[index]]));
+      const rawCaseIds = values.get('case_ids');
       const row: RunRowLike = {
-        id: String(params[0]),
-        type: String(params[1]),
-        status: String(params[2]),
-        note: String(params[3]),
-        agent_id: params[4],
-        repeat: Number(params[5]),
+        id: String(values.get('id')),
+        seq: Number(values.get('seq')),
+        type: String(values.get('type')),
+        status: String(values.get('status')),
+        note: String(values.get('note')),
+        agent_id: (values.get('agent_id') as string | null) ?? null,
+        repeat: Number(values.get('repeat')),
         exit_code: null,
         case_ids:
-          typeof params[6] === 'string'
-            ? (JSON.parse(params[6]) as string[])
-            : ((params[6] as string[] | null) ?? null),
+          typeof rawCaseIds === 'string'
+            ? (JSON.parse(rawCaseIds) as string[])
+            : ((rawCaseIds as string[] | null) ?? null),
         engine: null,
         analysis: null,
         summary: null,
         error: null,
-        created_at: params[7] as Date,
-        updated_at: params[8] as Date,
+        created_at: values.get('created_at') as Date,
+        updated_at: values.get('updated_at') as Date,
         started_at: null,
         finished_at: null,
       };
       this.store.runs.push(row);
       return { rows: [row] };
     }
+    if (/update ["']run_counters["']?/.test(compiled.sql)) {
+      // set "value" = "value" + $n where "name" = $m returning "value"
+      const counters = (this.store.runCounters ??= [{ name: 'run', value: 0 }]);
+      const nameIdx = paramIndex(compiled.sql, 'name');
+      const name = nameIdx >= 0 ? String(compiled.parameters[nameIdx]) : 'run';
+      let counter = counters.find((item) => item.name === name);
+      if (!counter) {
+        counter = { name, value: 0 };
+        counters.push(counter);
+      }
+      counter.value += 1;
+      return { rows: [{ value: counter.value }] };
+    }
     if (/update "runs"/.test(compiled.sql)) {
       // applyRunUpdate 已返回 { rows: 应用后的行 }，直接返回避免二次包裹
       return this.applyRunUpdate(compiled);
     }
     if (/from "runs"/.test(compiled.sql)) {
+      const inMatch = compiled.sql.match(/"id"\s+in\s+\(([^)]+)\)/);
+      if (inMatch) {
+        const indices = Array.from(inMatch[1]!.matchAll(/\$(\d+)/g)).map(
+          (match) => parseInt(match[1]!, 10) - 1,
+        );
+        const ids = new Set(indices.map((index) => String(compiled.parameters[index])));
+        return { rows: this.store.runs.filter((row) => ids.has(row.id)) };
+      }
       const id = lastParam(compiled.parameters);
       return { rows: id ? this.store.runs.filter((row) => row.id === String(id)) : [] };
     }
@@ -333,6 +361,13 @@ class RecordingRunDriver implements Driver {
       return { rows: [] };
     }
     return { rows: [] };
+  }
+
+  /** 解析 insert into "runs" (col1, col2, …) 的列名，按参数顺序映射 */
+  private insertColumns(sql: string): string[] {
+    const match = sql.match(/insert into ["']?runs["']?\s*\(([^)]+)\)/i);
+    if (!match) return [];
+    return match[1]!.split(',').map((column) => column.trim().replace(/^["']|["']$/g, ''));
   }
 
   /** 按 SQL 形态（update "runs" set … where …）把参数应用到 store.runs */

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildCaseTrend, type CaseTrendRow } from '../src/modules/trends/service.js';
 
 function row(id: string, createdAt: string, analysis: unknown): CaseTrendRow {
-  return { id, status: 'succeeded', created_at: new Date(createdAt), analysis };
+  return { id, seq: 1, status: 'succeeded', created_at: new Date(createdAt), analysis };
 }
 
 describe('用例维度趋势映射', () => {

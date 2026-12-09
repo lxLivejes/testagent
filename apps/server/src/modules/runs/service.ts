@@ -33,6 +33,7 @@ export interface RunCreateInput {
 export function toRun(row: RunRow, verdictSummary: VerdictSummary | null = null): Run {
   return {
     id: row.id,
+    seq: row.seq,
     type: row.type,
     status: row.status as Run['status'],
     note: row.note,
@@ -175,22 +176,32 @@ export async function createRun(
   input: RunCreateInput,
 ): Promise<RunRow> {
   const now = new Date();
-  return db
-    .insertInto('runs')
-    .values({
-      id,
-      type: input.type,
-      status: 'queued',
-      note: input.note,
-      agent_id: input.agentId ?? null,
-      repeat: input.repeat,
-      // jsonb：pg 会把 JS 数组写成 PG 数组字面量，必须显式 JSON 序列化
-      case_ids: JSON.stringify(input.caseIds ?? []),
-      created_at: now,
-      updated_at: now,
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+  return db.transaction().execute(async (trx) => {
+    // 计数与插入同事务：要么同时成功，要么回滚，编号不跳号也不重复
+    const counter = await trx
+      .updateTable('run_counters')
+      .set((eb) => ({ value: eb('value', '+', 1) }))
+      .where('name', '=', 'run')
+      .returning('value')
+      .executeTakeFirstOrThrow();
+    return trx
+      .insertInto('runs')
+      .values({
+        id,
+        seq: Number(counter.value),
+        type: input.type,
+        status: 'queued',
+        note: input.note,
+        agent_id: input.agentId ?? null,
+        repeat: input.repeat,
+        // jsonb：pg 会把 JS 数组写成 PG 数组字面量，必须显式 JSON 序列化
+        case_ids: JSON.stringify(input.caseIds ?? []),
+        created_at: now,
+        updated_at: now,
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+  });
 }
 
 export async function cancelRun(db: Kysely<Database>, id: string): Promise<RunRow> {

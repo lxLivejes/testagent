@@ -53,10 +53,17 @@ export async function listBaselines(
       .execute(),
   ]);
 
+  const runIds = Array.from(new Set(rows.map((row) => row.run_id)));
+  const seqRows = runIds.length
+    ? await db.selectFrom('runs').select(['id', 'seq']).where('id', 'in', runIds).execute()
+    : [];
+  const seqById = new Map(seqRows.map((row) => [row.id, row.seq]));
+
   return {
     items: rows.map((row) => ({
       type: row.type,
       runId: row.run_id,
+      runSeq: seqById.get(row.run_id) ?? 0,
       record: (row.record as Record<string, unknown>) ?? {},
       createdAt: row.created_at.toISOString(),
     })),

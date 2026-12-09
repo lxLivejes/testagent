@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { App as AntdApp, Button, Popconfirm, Table, Typography, type TableProps } from 'antd';
 import type { BaselineItem } from '@testagent/shared';
+import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
 
 const PAGE_SIZE = 20;
@@ -40,7 +41,11 @@ export default function BaselinesPage() {
 
   const columns: TableProps<BaselineItem>['columns'] = [
     { title: '类型', dataIndex: 'type' },
-    { title: '基线运行', dataIndex: 'runId' },
+    {
+      title: '基线运行',
+      dataIndex: 'runSeq',
+      render: (value: number) => formatRunNumber(value),
+    },
     {
       title: '说明',
       dataIndex: 'record',

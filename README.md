@@ -133,7 +133,7 @@ GET    /api/runs/:id
 POST   /api/runs/:id/cancel
 GET    /api/runs/:id/log?tail=2000
 GET    /api/runs/:id/result
-GET    /api/runs/:id/analysis   维度分 / passK / flaky / 质量分；附每次执行的实际话术与人工判定；有基线时附对比
+GET    /api/runs/:id/analysis   维度分 / passK / flaky / 质量分；附每次执行的维度明细与实际话术、人工判定；有基线时附对比
 PUT    /api/runs/:id/verdicts   { caseId, runIndex, verdict: pass|fail|null } 人工判定/清除
 POST   /api/runs/:id/baseline   用完整 suite 运行设置/覆盖基线
 DELETE /api/runs/:id
@@ -177,6 +177,8 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **Promptfoo 真实评测**：`type=promptfoo`（冒烟）与 `type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。smoke 断言为 contains/forbidden/非空；collection-agent 断言为 tool/facts/boundary/strategy/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用；未设置预期工具的用例只生成其余断言，评分时按实际维度重新归一化权重。collection-agent 的 `vars` 含 `query` 与 `expected_script`，后者供 provider 的 LLM judge 与结果页话术对比使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`。
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。得分明细里未参与评分的维度（如选择「无」时的 tool）在「计入总分」列显示「不涉及」。同时返回每条用例的预期话术与每次运行的实际话术（从 `response.output` 提取 `【话术正文】…【话术正文结束】`，旧运行回退到 cases 表的 `expected_script`），前端提供并排 diff。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **人工判定**：是否通过由人按每次执行判定（`run_case_verdicts`，主键 `run_id + case_id + run_index`，迁移 004），`PUT /api/runs/:id/verdicts` 设置或清除；未判定的执行不计入通过率与通过/失败汇总。断言 passK、通过率、flaky 仍作为自动参考展示，运行状态只表示执行结果。趋势只使用质量分，不接入人工判定。
+- **运行编号**：`runs.seq` 由 `run_counters` 在创建运行的事务内分配，全局递增；页面展示为 `RUN0000001`，运行 ID（UUID）只用于接口寻址，不再出现在列表/详情标题里。历史运行在迁移时按创建时间回填编号。
+- **逐次执行明细**：`repeat > 1` 时，运行详情按用例分组，展开后按次展示每次执行的结果、本次得分、实际输出、原因与人工判定；展开单次执行可看该次的维度分。用例级 `passK / 通过率 / 质量分` 仍按多次合并计算，基线与趋势口径不变。
 - **基线**：`POST /api/runs/:id/baseline` 用完整 suite 运行的结果生成快照（`baselines.type = suite`），重复设置覆盖；部分用例运行不能设基线。`GET/DELETE /api/baselines/:type` 读取/删除。
 - **趋势**：运行完成时把分析摘要（含逐用例 `caseStats`、`partial`、`caseSetHash`）写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json；前端「趋势」页默认按评测类型（suite）画质量分/通过率/passK 折线，部分用例运行用菱形标记，避免与整 suite 口径混读。
 - **用例趋势**：`GET /api/trends/cases?suite=smoke&days=90` 展开各次运行的逐用例摘要，返回用例字典 + 每次运行实际跑到的用例结果；前端以热力图（用例 × 运行）展示，点击行查看单用例折线。历史运行没有逐用例摘要，热力图中显示为空白。
