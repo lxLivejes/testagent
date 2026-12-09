@@ -269,5 +269,8 @@ describe('运行接口契约（fake db）', () => {
     expect(data.promptfooEnabled).toBe(true);
     expect(data.types.map((t: { id: string }) => t.id)).toContain('promptfoo');
     expect(data.types.map((t: { id: string }) => t.id)).toContain('collection-agent');
+    expect(
+      data.types.find((t: { id: string; suite?: string }) => t.id === 'collection-agent')?.suite,
+    ).toBe('collection-agent');
   });
 });

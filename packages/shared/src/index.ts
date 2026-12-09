@@ -122,6 +122,8 @@ export interface RunTypeInfo {
   id: string;
   label: string;
   kind: string;
+  /** kind=promptfoo 时对应的 suite，前端用于按用例套件发起运行 */
+  suite?: string;
 }
 
 export interface MetaResponse {

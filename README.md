@@ -162,6 +162,7 @@ GET    /api/trends?days=30&type=  趋势点（运行完成时的分析摘要）
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：strategy 35 / facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **基线**：`POST /api/runs/:id/baseline` 用完整 suite 运行的结果生成快照（`baselines.type = suite`），重复设置覆盖；部分用例运行不能设基线。`GET/DELETE /api/baselines/:type` 读取/删除。
 - **趋势**：运行完成时把分析摘要写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json；前端「趋势」页用 ECharts 按评测类型画质量分/通过率/passK 折线。
+- **单用例运行**：评测集每行「运行」按钮可发起单用例评测（`caseIds`），选 Agent + 重复次数；单用例运行不能设为基线，但会计入趋势。
 - **Demo 执行器**：`type=demo`（回滚/排障），保留占位执行器，不代表真实评测。
 - **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络、Promptfoo 运行器状态机与运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 

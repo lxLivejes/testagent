@@ -15,8 +15,13 @@ import type { RunRow } from './modules/runs/service.js';
 
 /** 可跑的评测类型。kind=promptfoo 的 id 由 config.ts 的 suiteForType 映射到 suite。 */
 export const RUN_TYPES: RunTypeInfo[] = [
-  { id: 'promptfoo', label: '冒烟评测（Promptfoo）', kind: 'promptfoo' },
-  { id: 'collection-agent', label: '催收话术评测（Promptfoo）', kind: 'promptfoo' },
+  { id: 'promptfoo', label: '冒烟评测（Promptfoo）', kind: 'promptfoo', suite: 'smoke' },
+  {
+    id: 'collection-agent',
+    label: '催收话术评测（Promptfoo）',
+    kind: 'promptfoo',
+    suite: 'collection-agent',
+  },
   { id: 'demo', label: 'Demo 评测（占位执行器，用于排障与回滚）', kind: 'demo' },
 ];
 
