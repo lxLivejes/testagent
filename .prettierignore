@@ -6,3 +6,6 @@ package-lock.json
 *.svg
 .env
 .env.*
+*.tar.gz
+*.sha256
+backup_*.sql

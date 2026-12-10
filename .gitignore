@@ -6,3 +6,8 @@ coverage/
 .env.*
 !.env.example
 .DS_Store
+
+# 本地部署产物与数据库备份，不入库
+*.tar.gz
+*.sha256
+backup_*.sql
