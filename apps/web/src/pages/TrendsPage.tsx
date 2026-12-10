@@ -74,6 +74,63 @@ function scoreOf(result: { score: number | null }): number | null {
   return result.score;
 }
 
+interface TrendRoundDatum {
+  value: [string, number];
+  runSeq?: number;
+  /** 第几轮（从 1 开始）；缺省表示整体均分（历史运行没有逐轮分数） */
+  round?: number;
+  roundCount?: number;
+}
+
+/**
+ * 一轮一个点：有逐轮分数时按轮展开，历史运行退回整体均分一点。
+ * 快照里没有单轮完成时间，同一运行的各轮共用运行时间作为横轴。
+ */
+function roundPoints(
+  createdAt: string,
+  runSeq: number,
+  roundScores: Array<number | null> | undefined,
+  fallback: number | null,
+): TrendRoundDatum[] {
+  const points: TrendRoundDatum[] = [];
+  for (const [index, value] of (roundScores ?? []).entries()) {
+    if (value === null || !Number.isFinite(value)) continue;
+    points.push({
+      value: [createdAt, value],
+      runSeq,
+      round: index + 1,
+      roundCount: roundScores?.length,
+    });
+  }
+  if (points.length) return points;
+  return fallback === null ? [] : [{ value: [createdAt, fallback], runSeq }];
+}
+
+/** 逐点 tooltip：标出运行号与轮次，避免同一次运行的多个点分不清 */
+function trendTooltip(params: unknown): string {
+  const list = Array.isArray(params) ? params : [params];
+  return list
+    .map((item) => {
+      const param = item as { marker?: string; seriesName?: string; data?: TrendRoundDatum };
+      const datum = param.data;
+      if (!datum || !Array.isArray(datum.value)) return '';
+      const value = datum.value[1];
+      if (typeof value !== 'number') return '';
+      const parts = [formatTime(datum.value[0])];
+      if (datum.runSeq) parts.push(`运行 ${formatRunNumber(datum.runSeq)}`);
+      parts.push(
+        datum.round
+          ? `第 ${datum.round} 轮 / 共 ${datum.roundCount ?? datum.round} 轮`
+          : '整体均分',
+      );
+      parts.push(`质量分 ${value.toFixed(1)}`);
+      const label = param.seriesName ? `${param.seriesName} · ` : '';
+      return `${param.marker ?? ''}${label}${parts.join(' · ')}`;
+    })
+    .filter(Boolean)
+    .join('<br/>');
+}
+
 export default function TrendsPage() {
   // 评测集「趋势」入口通过 query 带入评测类型与用例 id，落地即定位到该用例
   const [searchParams] = useSearchParams();
@@ -120,20 +177,20 @@ export default function TrendsPage() {
       type: 'line' as const,
       smooth: true,
       connectNulls: true,
-      symbolSize: 6,
-      data: list.map((point) => ({
-        value: [point.createdAt, point.score] as [string, number | null],
-        // 部分用例运行与整 suite 运行口径不同，用菱形标记避免误读
-        symbol: point.partial ? 'diamond' : 'circle',
-        symbolSize: point.partial ? 9 : 6,
-      })),
+      data: list.flatMap((point) =>
+        roundPoints(point.createdAt, point.runSeq, point.roundScores, point.score).map((datum) => ({
+          ...datum,
+          // 部分用例运行与整 suite 运行口径不同，用菱形标记避免误读
+          symbol: point.partial ? 'diamond' : 'circle',
+          symbolSize: point.partial ? 9 : 6,
+        })),
+      ),
     }));
 
     return {
       tooltip: {
-        trigger: 'axis',
-        valueFormatter: (value) =>
-          typeof value === 'number' ? value.toFixed(1) : String(value ?? '-'),
+        trigger: 'item',
+        formatter: trendTooltip,
       },
       legend: { top: 0 },
       grid: { left: 56, right: 24, top: 44, bottom: 36 },
@@ -247,25 +304,22 @@ export default function TrendsPage() {
 
   const caseOption = useMemo<echarts.EChartsOption>(() => {
     if (!selectedMeta) return { series: [] };
-    const data = casePoints
-      .map((point) => {
-        const result = point.results[selectedMeta.id];
-        if (!result) return null;
-        const value = scoreOf(result);
-        if (value === null) return null;
-        return {
-          value: [point.createdAt, value] as [string, number],
+    const data = casePoints.flatMap((point) => {
+      const result = point.results[selectedMeta.id];
+      if (!result) return [];
+      return roundPoints(point.createdAt, point.runSeq, result.attemptScores, scoreOf(result)).map(
+        (datum) => ({
+          ...datum,
           symbol: point.partial ? 'diamond' : 'circle',
           symbolSize: point.partial ? 9 : 6,
-        };
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null);
+        }),
+      );
+    });
 
     return {
       tooltip: {
-        trigger: 'axis',
-        valueFormatter: (value) =>
-          typeof value === 'number' ? value.toFixed(1) : String(value ?? '-'),
+        trigger: 'item',
+        formatter: trendTooltip,
       },
       grid: { left: 56, right: 24, top: 32, bottom: 36 },
       xAxis: { type: 'time' },
@@ -332,7 +386,7 @@ export default function TrendsPage() {
               </Space>
               <div ref={caseRef} style={{ width: '100%', height: 360 }} />
               <Typography.Text type="secondary">
-                当前视图只展示该用例的质量分走势；菱形标记为部分用例运行。
+                当前视图只展示该用例的质量分走势；每轮一个点，菱形标记为部分用例运行。
               </Typography.Text>
             </>
           ) : (
@@ -352,8 +406,8 @@ export default function TrendsPage() {
               <>
                 <div ref={overviewRef} style={{ width: '100%', height: 460 }} />
                 <Typography.Text type="secondary">
-                  趋势只展示质量分；菱形标记为部分用例运行，分数只代表选中的用例，不能与整 suite
-                  运行直接比较。
+                  趋势只展示质量分，一次运行按轮次展开为一轮一点；菱形标记为部分用例运行，分数只代表选中的用例，不能与整
+                  suite 运行直接比较。
                 </Typography.Text>
               </>
             ) : (

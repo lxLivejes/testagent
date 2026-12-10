@@ -4,7 +4,7 @@ import type { BaselineItem, BaselineSummary, Paginated } from '@testagent/shared
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { notFound, validation } from '../../errors.js';
 import { analyzePromptfooResult, type AnalysisResult } from '../runs/analysis.js';
-import { listSuiteCases, suiteForType } from '../runs/config.js';
+import { caseSetIdOfRun, listSuiteCases } from '../runs/config.js';
 
 export type BaselineRow = Selectable<Database['baselines']>;
 
@@ -104,7 +104,7 @@ export async function setBaseline(db: Kysely<Database>, runId: string): Promise<
   const run = await db.selectFrom('runs').selectAll().where('id', '=', runId).executeTakeFirst();
   if (!run) throw notFound('运行不存在');
 
-  const suite = suiteForType(run.type);
+  const suite = caseSetIdOfRun(run);
   if (!suite) throw validation(`评测类型 ${run.type} 不支持设置基线`);
 
   const resultRow = await db
@@ -120,7 +120,13 @@ export async function setBaseline(db: Kysely<Database>, runId: string): Promise<
     throw validation('部分用例运行不能设为基线，请跑完整 suite 后再设');
   }
 
-  const analysis = analyzePromptfooResult(resultRow.result, suite);
+  const result = resultRow.result as Record<string, unknown> | null;
+  // P8 结果外层是执行明细，analysis 字段才是与 Promptfoo 同构的判定行
+  const analysisSource =
+    result && typeof result === 'object' && result.kind === 'p8'
+      ? (result.analysis ?? { results: [] })
+      : resultRow.result;
+  const analysis = analyzePromptfooResult(analysisSource, suite);
   const agent = run.agent_id
     ? await db
         .selectFrom('agents')

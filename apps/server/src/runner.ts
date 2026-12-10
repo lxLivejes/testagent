@@ -5,12 +5,13 @@ import path from 'node:path';
 import type { Kysely } from 'kysely';
 import type { FastifyBaseLogger } from 'fastify';
 import type { Database } from '@testagent/db';
-import type { RunAnalysisSnapshot, RunTypeInfo } from '@testagent/shared';
+import type { RunAnalysisSnapshot } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
 import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
 import { analyzePromptfooResult } from './modules/runs/analysis.js';
+import { executeP8Run } from './modules/runs/p8-executor.js';
 import {
   collectExecutionErrors,
   summarizePromptfooResult,
@@ -18,17 +19,6 @@ import {
 } from './modules/runs/result.js';
 import type { RunRow } from './modules/runs/service.js';
 import { getJudgePrompt } from './modules/settings/service.js';
-
-/** 可跑的评测类型。kind=promptfoo 的 id 由 config.ts 的 suiteForType 映射到 suite。 */
-export const RUN_TYPES: RunTypeInfo[] = [
-  {
-    id: 'collection-agent',
-    label: '催收话术评测（Promptfoo）',
-    kind: 'promptfoo',
-    suite: 'collection-agent',
-  },
-  { id: 'demo', label: 'Demo 评测（占位执行器，用于排障与回滚）', kind: 'demo' },
-];
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
@@ -91,14 +81,16 @@ class Runner {
         `[${new Date().toISOString()}] 运行 ${formatRunNumber(run.seq)} (${run.type}) started\n`,
       );
 
-      const suite = suiteForType(run.type);
-      if (run.type === 'demo') {
+      const executor = run.executor ?? (run.type === 'demo' ? 'demo' : 'promptfoo');
+      if (executor === 'demo') {
         // Demo 执行器保留：链路排障与回滚用，不代表真实评测
         await this.runDemo(id, writer);
-      } else if (suite) {
-        await this.runPromptfoo(id, run, suite, writer);
+      } else if (executor === 'p8') {
+        await this.runP8(id, run, writer);
       } else {
-        throw new Error(`未知评测类型：${run.type}`);
+        const suite = suiteForType(run.type);
+        if (!suite) throw new Error(`未知评测类型：${run.type}`);
+        await this.runPromptfoo(id, run, suite, writer);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -369,7 +361,10 @@ class Runner {
               passK: item.passK,
               flaky: item.flaky,
               runs: item.runs,
+              // 逐轮分数，供趋势图一轮一点；老运行没有该字段
+              attemptScores: item.attempts.map((attempt) => attempt.score),
             })),
+            roundScores: analysis.summary.roundScores,
           }
         : null;
 
@@ -426,6 +421,71 @@ class Runner {
       }
     } finally {
       await fs.rm(configPath, { force: true }).catch(() => {});
+    }
+  }
+
+  /** P8 接口测试：逐条调 PI 批量接口，结果按 Promptfoo 同构结构落库供趋势复用 */
+  private async runP8(id: string, run: RunRow, writer: RunLogWriter): Promise<void> {
+    const db = this.db!;
+    if (!run.agent_id) throw new Error('P8 评测集必须选择 Agent');
+    const agent = await db
+      .selectFrom('agents')
+      .selectAll()
+      .where('id', '=', run.agent_id)
+      .executeTakeFirst();
+    if (!agent) throw new Error(`Agent 不存在：${run.agent_id}`);
+
+    const agentConfig = (agent.config ?? {}) as AgentConfig;
+    if ((agentConfig.kind ?? 'chat') !== 'p8') {
+      throw new Error('P8 评测集只能使用 P8 类型的 Agent');
+    }
+
+    const outcome = await executeP8Run({
+      db,
+      run,
+      agentConfig,
+      writer,
+      isCancelled: () => this.isCancelled(id),
+    });
+
+    // 用户取消时 cancelRun 已经把状态写成 cancelled；这里不再覆盖，也不落结果
+    if (outcome.status === 'cancelled') {
+      writer.append('p8: 已取消\n');
+      return;
+    }
+
+    const now = new Date();
+    const written = await db.transaction().execute(async (trx) => {
+      const updated = await trx
+        .updateTable('runs')
+        .set({
+          status: outcome.status,
+          finished_at: now,
+          updated_at: now,
+          engine: 'p8-exec',
+          case_ids: JSON.stringify(outcome.selectedCaseIds),
+          error: outcome.error,
+          analysis: outcome.analysis,
+          summary: outcome.summary,
+        })
+        .where('id', '=', id)
+        .where('status', '=', 'running')
+        .returning('id')
+        .executeTakeFirst();
+      if (!updated) return false;
+
+      await trx
+        .insertInto('run_results')
+        .values({ run_id: id, result: outcome.payload, created_at: now })
+        .onConflict((oc) =>
+          oc.column('run_id').doUpdateSet({ result: outcome.payload, created_at: now }),
+        )
+        .execute();
+      return true;
+    });
+
+    if (written) {
+      writer.append(`p8: 完成，status=${outcome.status}\n`);
     }
   }
 

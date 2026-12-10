@@ -7,6 +7,7 @@ import { PaginationQuerySchema } from '../../common/pagination.js';
 import { validation } from '../../errors.js';
 import { ok } from '../../http.js';
 import { runner } from '../../runner.js';
+import { assertCaseSetExists } from '../case-sets/service.js';
 import {
   cancelRun,
   createRun,
@@ -21,7 +22,7 @@ import {
   toRun,
   type RunCreateInput,
 } from './service.js';
-import { buildPromptfooConfig, suiteForType } from './config.js';
+import { buildPromptfooConfig } from './config.js';
 import { getAgent } from '../agents/service.js';
 
 const ListQuerySchema = PaginationQuerySchema.extend({
@@ -40,38 +41,53 @@ export function registerRunRoutes(app: FastifyInstance): void {
 
   app.post('/api/runs', async (request, reply) => {
     const input = CreateRunInputSchema.parse(request.body);
-    const suite = suiteForType(input.type);
-    if (input.type !== 'demo' && !suite) {
-      throw validation(`未知评测类型：${input.type}`);
+
+    let executor: string;
+    let setKind: 'promptfoo' | 'p8' | null = null;
+    if (input.type === 'demo') {
+      executor = 'demo';
+    } else {
+      const set = await assertCaseSetExists(app.db, input.type);
+      setKind = set.kind as 'promptfoo' | 'p8';
+      executor = setKind;
     }
-    // Promptfoo 评测必须选择 Agent；demo（回滚/排障）保留 Agent 可选
-    if (suite && !input.agentId) {
-      throw validation(`agentId 必填：评测类型 ${input.type} 需要选择 Agent`);
+
+    // 正式评测必须选择 Agent；demo（回滚/排障）保留 Agent 可选
+    if (setKind && !input.agentId) {
+      throw validation(`agentId 必填：评测集 ${input.type} 需要选择 Agent`);
     }
 
     let agentConfig: AgentConfig | undefined;
-    if (suite) {
+    if (setKind) {
       const agent = await getAgent(app.db, input.agentId as string);
       agentConfig = (agent.config ?? {}) as AgentConfig;
+      if (setKind === 'p8' && (agentConfig.kind ?? 'chat') !== 'p8') {
+        throw validation('P8 评测集必须选择 P8 类型的 Agent');
+      }
+      if (setKind === 'promptfoo' && (agentConfig.kind ?? 'chat') === 'p8') {
+        throw validation('P8 Agent 只能用于 P8 评测集');
+      }
       // 单轮 LLM 的配置与执行链路待定，先拒绝发起，避免生成必然失败的运行
-      if (agentConfig.kind === 'llm') {
+      if (setKind === 'promptfoo' && agentConfig.kind === 'llm') {
         throw validation('单轮 LLM Agent 暂不支持评测');
       }
     }
 
     const runInput: RunCreateInput = {
       type: input.type,
+      executor,
       note: input.note,
       agentId: input.agentId,
       caseIds: input.caseIds,
       repeat: input.repeat,
+      operator: input.operator,
     };
     const row = await createRun(app.db, randomUUID(), runInput);
-    if (suite && agentConfig) {
+    if (setKind === 'promptfoo' && agentConfig) {
       // 提前生成配置校验用例/Agent 有效性；失败会在执行阶段再次落库失败状态
       try {
         await buildPromptfooConfig(app.db, {
-          suite,
+          suite: input.type,
           caseIds: input.caseIds,
           agentConfig,
         });

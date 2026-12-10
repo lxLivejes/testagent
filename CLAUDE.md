@@ -44,12 +44,16 @@ apps/server/src/
   errors.ts              AppError + notFound / conflict / unauthorized / validation
   common/pagination.ts   统一 page/pageSize schema
   plugins/auth.ts        createAuthenticate() 鉴权 hook
-  runner.ts              内存队列 + 执行器（promptfoo 子进程真实评测 / demo 回滚）
+  runner.ts              内存队列 + 执行器（promptfoo 子进程 / p8 接口测试 / demo 回滚）
   log-writer.ts          运行日志攒批写入
+  integrations/pi/       TestAgent-PI 客户端（登录 / token 单飞 / 环境列表 / p8-exec / param-query）
   modules/<domain>/
     routes.ts            路由：Zod 校验 → 调 service → 返回包络
     service.ts           业务逻辑、Kysely 查询、事务
     schemas.ts           复杂 schema（可选）
+  modules/case-sets/     评测集（cases.suite / runs.type 的归属）
+  modules/pi/            PI 环境目录代理（安全投影，不泄露 targetDb 凭据）
+  modules/script-query/  话术查询 SQL 受限解析 + param-query 轮询
   test/*.test.ts         Vitest 单测与路由契约测试
 packages/db/
   migrations/NNN_*.sql   只增不改；已应用的迁移禁止编辑
@@ -68,6 +72,8 @@ apps/web/src/
 - 相对导入带 `.js` 后缀（server / packages），类型导入用 `import type`。
 - `dist/` 是构建产物，只改 `src/`，不要手改。
 - Promptfoo provider（`providers/`）是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
+- 两条评测线并存：对话 Agent（`kind=chat` → Promptfoo → AG-UI/SSE 话术）与 P8 接口测试（`kind=p8` → PI `p8-exec` → `param-query` 轮询取话术）。新增能力不要改动现有 Promptfoo 分支的语义；`runs.executor` 决定执行器，P8 结果组装成与 Promptfoo 同构的 analysis 行以复用趋势/基线/人工判定。
+- P8 链路：批量接口只传 1 条 case（`message_template` + `vars`），完成后按配置 SQL 每 10 秒轮询被测库取话术、最多 10 分钟；`SKIP` 是未判定、不进通过率分母，取不到话术 / 连续 3 次查询失败记 `ERROR`。`p8-exec` 用 Agent 的执行环境 `p8.envCode`，`param-query` 用话术环境 `p8.scriptEnvCode`（未配置回退执行环境）。PI 的 `p8-exec` / `param-query` 免鉴权，只有环境列表需要服务账号登录；环境列表只回传 code/name/mode/enabled/targetDbType。
 
 ## 4. 协作与变更纪律
 
@@ -199,7 +205,9 @@ apps/web/src/
   - 分页 schema、Agent 对外映射（密码/token 不回显）；
   - `RunLogWriter` 批写行为（缓冲、20 条阈值、close flush）；
   - 路由契约：鉴权 401、Zod 400、未知路由 404、健康检查 503 包络（`Fastify().inject()` + fake db）；
-  - Promptfoo 运行器状态机（成功/断言失败/非零退出/用户取消/超时/缺二进制）、运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
+  - 趋势映射：逐轮分数透传、历史运行回落整体均分、部分运行不把未选用例补成失败点；
+  - Promptfoo 运行器状态机（成功/断言失败/非零退出/用户取消/超时/缺二进制）、运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）；
+  - PI 接入：token 单飞 / 401 重登 / 环境安全投影、P8 执行器四态映射与 SKIP 口径、话术 SQL 解析与轮询（命中 / 超时 / 连续失败 / 取消）、评测集与 P8 运行创建契约。
 - DB / 集成测试待补，需单独标记，默认 `npm test` 不依赖外部环境。
 - 修 bug 先补能复现的测试；性能相关工具（worker、轮询、批写）也要有测试。
 - CI（`.github/workflows/ci.yml`）执行：`format:check → lint → typecheck → test → build`。
@@ -211,6 +219,7 @@ apps/web/src/
 - Dockerfile 多阶段：build 阶段装全量依赖并构建，runtime 只装生产依赖 + 拷贝 `dist` / migrations / providers，并以 `node` 用户运行。运行时可另装 Promptfoo（`PROMPTFOO_BIN` 默认 `promptfoo`）。
 - 每个服务都有 healthcheck；`app` 通过 `depends_on.condition: service_healthy` 等 DB 就绪。
 - 环境变量三处同步：代码默认值（`apps/server/src/env.ts`）+ `.env.example` + compose 映射；必填项不设默认值。
+- PI 接入变量：`PI_API_BASE_URL`、`PI_API_USERNAME`、`PI_API_PASSWORD`（或 `PI_API_TOKEN`）、`PI_HTTP_TIMEOUT_MS`（默认 10000）、`PI_P8_TIMEOUT_MS`（默认 90000）、`PI_ENV_CACHE_TTL_MS`（默认 60000）。服务账号必须是专用账号并加入要展示/执行的团队；PI 同渠道重复登录会踢掉旧会话。
 - 密钥只通过 `.env` / 环境变量 / 只读挂载传入，不进镜像、不进 git。
 - 日志轮转：`max-size: 5m`、`max-file: 3`；Node 服务设置堆上限；时区统一 `Asia/Shanghai`。
 - DB 端口映射为 `0.0.0.0:35101:5432`（当前为对外暴露，如需仅本机访问改回 `127.0.0.1`），不对外暴露的前提是保持本机绑定；容器访问宿主机加 `host.docker.internal:host-gateway`。
@@ -231,11 +240,12 @@ apps/web/src/
 | 参数校验 | 每个入口 Zod | body / query / params 均 Zod | 已对齐 |
 | 列表分页 | 增长列表都分页 | runs / cases / baselines 均 `page/pageSize`，上限 100 | 已对齐 |
 | 鉴权 | 逐路由 authenticate | 受保护路由统一挂 `preHandler` scope；`API_TOKEN` 可选 | 已对齐；SSO 待接 |
-| 测试 | Vitest 分层 | 68 个单测/契约测试；DB 集成测试待补 | 部分完成 |
+| 测试 | Vitest 分层 | 103 个单测/契约测试；DB 集成测试待补 | 部分完成 |
 | lint / format / CI | 建议补齐 | ESLint + Prettier + GitHub Actions | 已补齐 |
 | 部署 | 多服务 compose + Dockerfile + healthcheck | 多阶段 Dockerfile + app/db compose + healthcheck | 已对齐（前端由 Fastify 托管） |
 | 日志写入 | 攒批写 | `RunLogWriter` 满 20 条 / 5 秒 flush | 已对齐 |
 | 轮询 | 可见时轮询 helper | TanStack Query 默认后台暂停；未额外引入 helper | 可接受，按需补 helper |
+| PI 接入 | — | 环境列表代理 + P8 Agent + p8-exec + param-query 话术轮询 | 已接入（P8） |
 
 ## 14. 后续开发优先级
 

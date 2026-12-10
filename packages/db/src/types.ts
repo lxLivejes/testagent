@@ -12,6 +12,7 @@ export interface RunsTable {
   id: string;
   /** 全局自增运行编号，展示为 RUN0000001；创建时从 run_counters 分配 */
   seq: number;
+  /** 评测集 id；demo 为特殊值 */
   type: string;
   status: string;
   note: string;
@@ -21,12 +22,26 @@ export interface RunsTable {
   case_ids: Generated<unknown>;
   engine: string | null;
   analysis: Generated<unknown>;
+  /** promptfoo / p8 / demo；历史运行由迁移回填 */
+  executor: string | null;
+  /** P8 运行时传给 PI 的 operator（报告归属与团队作用域） */
+  operator: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
   started_at: Generated<Date | null>;
   finished_at: Generated<Date | null>;
   error: Generated<string | null>;
   summary: Generated<unknown>;
+}
+
+export interface CaseSetsTable {
+  id: string;
+  name: string;
+  /** promptfoo / p8 */
+  kind: string;
+  description: string;
+  created_at: Generated<Date>;
+  updated_at: Generated<Date>;
 }
 
 export interface CasesTable {
@@ -85,6 +100,7 @@ export interface RunCountersTable {
 export interface Database {
   agents: AgentsTable;
   runs: RunsTable;
+  case_sets: CaseSetsTable;
   cases: CasesTable;
   baselines: BaselinesTable;
   run_results: RunResultsTable;

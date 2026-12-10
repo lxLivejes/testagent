@@ -19,6 +19,8 @@ import {
 import type {
   BaselineDiff,
   BaselineDiffStatus,
+  P8CaseStatus,
+  P8RunResultView,
   Run,
   RunAnalysisAttempt,
   RunAnalysisCase,
@@ -170,11 +172,116 @@ interface CreateValues {
   note?: string;
   agentId?: string;
   repeat: number;
+  /** P8：PI 操作人 */
+  operator?: string;
 }
 
 function formatPassRate(value: number | null | undefined): string {
   if (value === null || value === undefined) return '-';
   return `${((value + Number.EPSILON) * 100).toFixed(0)}%`;
+}
+
+const p8StatusMeta: Record<P8CaseStatus, { label: string; color: string }> = {
+  PASSED: { label: '通过', color: 'success' },
+  FAILED: { label: '断言失败', color: 'error' },
+  SKIP: { label: '未判定', color: 'default' },
+  ERROR: { label: '执行错误', color: 'warning' },
+  NOT_RUN: { label: '未执行', color: 'default' },
+};
+
+/** P8 专有明细：PI 四态、埋数、检查点、报告与话术轮询记录 */
+function P8ResultPanel({ result }: { result: P8RunResultView }) {
+  const columns: TableProps<P8RunResultView['results'][number]>['columns'] = [
+    { title: '用例', dataIndex: 'caseId', width: 150, ellipsis: true },
+    { title: '客户编号', dataIndex: 'custId', width: 130, ellipsis: true },
+    { title: '交易码', dataIndex: 'txCode', width: 120, ellipsis: true },
+    {
+      title: 'PI 状态',
+      width: 100,
+      render: (_, row) => {
+        const meta = p8StatusMeta[row.status] ?? { label: row.status, color: 'default' };
+        return <Tag color={meta.color}>{meta.label}</Tag>;
+      },
+    },
+    {
+      title: '耗时',
+      width: 90,
+      render: (_, row) => (row.sendDurationMs === undefined ? '-' : `${row.sendDurationMs}ms`),
+    },
+    {
+      title: '实际话术',
+      width: 240,
+      render: (_, row) =>
+        row.script ? (
+          <Typography.Text ellipsis={{ tooltip: row.script }} style={{ maxWidth: 220 }}>
+            {row.script}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+    {
+      title: '错误',
+      render: (_, row) =>
+        row.error ? (
+          <Typography.Text type="danger" style={{ whiteSpace: 'normal' }}>
+            {row.error}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
+  ];
+
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size="small">
+      <Space wrap align="center">
+        <Typography.Text strong>P8 接口执行</Typography.Text>
+        <Tag>执行环境 {result.envCode}</Tag>
+        {result.scriptEnvCode !== result.envCode ? (
+          <Tag>话术环境 {result.scriptEnvCode}</Tag>
+        ) : null}
+        {result.operator ? <Tag>操作人 {result.operator}</Tag> : null}
+        <Tag color="success">通过 {result.summary.passed}</Tag>
+        <Tag color="error">失败 {result.summary.failed}</Tag>
+        <Tag color="warning">错误 {result.summary.errors}</Tag>
+        <Tag>未判定 {result.summary.skipped}</Tag>
+      </Space>
+      <Table
+        size="small"
+        rowKey="caseId"
+        columns={columns}
+        dataSource={result.results}
+        pagination={false}
+        expandable={{
+          expandedRowRender: (row) => (
+            <pre
+              style={{
+                margin: 0,
+                maxHeight: 320,
+                overflow: 'auto',
+                whiteSpace: 'pre-wrap',
+                wordBreak: 'break-word',
+                fontSize: 12,
+              }}
+            >
+              {JSON.stringify(
+                {
+                  scriptMeta: row.scriptMeta,
+                  db: row.db,
+                  assertions: row.assertions,
+                  report: row.report,
+                  raw: row.raw,
+                },
+                null,
+                2,
+              )}
+            </pre>
+          ),
+        }}
+      />
+    </Space>
+  );
 }
 
 export default function RunsPage() {
@@ -192,6 +299,7 @@ export default function RunsPage() {
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
+  const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
     queryKey: ['runs', page, pageSize, status],
     queryFn: () => api.runs({ page, pageSize, status }),
@@ -208,7 +316,17 @@ export default function RunsPage() {
     queryFn: () => api.runAnalysis(selectedId!),
     enabled:
       Boolean(selectedId) &&
-      detail.data?.engine === 'promptfoo' &&
+      ['promptfoo', 'p8-exec'].includes(detail.data?.engine ?? '') &&
+      ['succeeded', 'failed'].includes(detail.data?.status ?? ''),
+    retry: false,
+  });
+
+  const p8Result = useQuery({
+    queryKey: ['run-result', selectedId],
+    queryFn: () => api.runResult(selectedId!),
+    enabled:
+      Boolean(selectedId) &&
+      detail.data?.executor === 'p8' &&
       ['succeeded', 'failed'].includes(detail.data?.status ?? ''),
     retry: false,
   });
@@ -220,6 +338,7 @@ export default function RunsPage() {
         note: values.note ?? '',
         repeat: values.repeat,
         agentId: values.agentId,
+        ...(values.operator?.trim() ? { operator: values.operator.trim() } : {}),
       }),
     onSuccess: () => {
       message.success('已加入评测队列');
@@ -270,7 +389,25 @@ export default function RunsPage() {
         <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
       ),
     },
-    { title: '类型', dataIndex: 'type' },
+    {
+      title: '类型',
+      dataIndex: 'type',
+      render: (value: string) => typeLabelById.get(value) ?? value,
+    },
+    {
+      title: '标签',
+      dataIndex: 'tags',
+      render: (value: string[] | undefined) => {
+        if (!value?.length) return '-';
+        return (
+          <Space size={[0, 4]} wrap>
+            {value.map((tag) => (
+              <Tag key={tag}>{tag}</Tag>
+            ))}
+          </Space>
+        );
+      },
+    },
     {
       title: '状态',
       dataIndex: 'status',
@@ -345,7 +482,8 @@ export default function RunsPage() {
             <Tag color="error">失败</Tag>
           );
         }
-        // 单次执行时 passK 等价于本次通过/失败，不再单独占一列
+        // 单次执行时 passK 等价于本次通过/失败；执行错误单独标出来
+        if (row.caseItem.errors > 0) return <Tag color="warning">错误</Tag>;
         return row.caseItem.passK ? <Tag color="success">通过</Tag> : <Tag color="error">失败</Tag>;
       },
     },
@@ -408,17 +546,16 @@ export default function RunsPage() {
     {
       title: '实际输出',
       width: 170,
-      render: (_value: unknown, row: AnalysisRow) =>
-        row.kind === 'attempt' ? (
-          <Typography.Text
-            ellipsis={{ tooltip: row.actualScript || '-' }}
-            style={{ maxWidth: 150 }}
-          >
-            {row.actualScript || '-'}
+      render: (_value: unknown, row: AnalysisRow) => {
+        // 单次执行用 case 行展示，actualScripts[0] 就是本次输出；多次执行才平铺 attempt
+        const script =
+          row.kind === 'attempt' ? row.actualScript : (row.caseItem.actualScripts[0] ?? '');
+        return (
+          <Typography.Text ellipsis={{ tooltip: script || '-' }} style={{ maxWidth: 150 }}>
+            {script || '-'}
           </Typography.Text>
-        ) : (
-          '-'
-        ),
+        );
+      },
     },
     {
       title: '原因',
@@ -492,17 +629,26 @@ export default function RunsPage() {
   );
   const selectedTypeKind = (meta.data?.types ?? []).find((type) => type.id === selectedType)?.kind;
   const isPromptfoo = selectedTypeKind === 'promptfoo';
-  // 催收话术 suite 只接受 AG-UI Agent，避免选出必然失败的组合；单轮 LLM 配置待定，暂不参与评测
+  const isP8 = selectedTypeKind === 'p8';
+  // 催收话术 suite 只接受 AG-UI Agent；P8 评测集只接受 P8 Agent；单轮 LLM 暂不参与评测
   const isAguiSuite = selectedType === 'collection-agent';
   const agentOptions = (agents.data ?? [])
-    .filter(
-      (agent) =>
-        agent.config.kind !== 'llm' && (!isAguiSuite || agent.config.response.format === 'agui'),
-    )
+    .filter((agent) => {
+      const kind = agent.config.kind ?? 'chat';
+      if (isP8) return kind === 'p8';
+      if (isPromptfoo) {
+        return (
+          kind !== 'llm' &&
+          kind !== 'p8' &&
+          (!isAguiSuite || agent.config.response.format === 'agui')
+        );
+      }
+      return kind !== 'llm' && kind !== 'p8';
+    })
     .map((agent) => ({ value: agent.id, label: agent.name }));
   const agentRequired = () => ({
-    required: isPromptfoo,
-    message: '发起 Promptfoo 评测需要选择 Agent',
+    required: isPromptfoo || isP8,
+    message: isP8 ? '发起 P8 评测需要选择 P8 类型的 Agent' : '发起 Promptfoo 评测需要选择 Agent',
   });
 
   const active = detail.data ? ['queued', 'running'].includes(detail.data.status) : false;
@@ -592,8 +738,12 @@ export default function RunsPage() {
           initialValues={{ type: 'demo', repeat: 1 }}
           onFinish={(values) => {
             const kind = (meta.data?.types ?? []).find((type) => type.id === values.type)?.kind;
-            if (kind === 'promptfoo' && !values.agentId) {
-              message.error('发起 Promptfoo 评测需要选择 Agent');
+            if ((kind === 'promptfoo' || kind === 'p8') && !values.agentId) {
+              message.error(
+                kind === 'p8'
+                  ? '发起 P8 评测需要选择 P8 类型的 Agent'
+                  : '发起 Promptfoo 评测需要选择 Agent',
+              );
               return;
             }
             createRun.mutate(values);
@@ -602,7 +752,10 @@ export default function RunsPage() {
           <Form.Item name="type" label="评测类型" rules={[{ required: true }]}>
             <Select
               options={typeOptions}
-              onChange={() => form.setFieldValue('agentId', undefined)}
+              onChange={() => {
+                form.setFieldValue('agentId', undefined);
+                form.setFieldValue('operator', undefined);
+              }}
             />
           </Form.Item>
           <Form.Item name="agentId" label="被测 Agent" rules={[agentRequired]}>
@@ -610,10 +763,23 @@ export default function RunsPage() {
               options={agentOptions}
               allowClear
               placeholder={
-                isAguiSuite ? '选择 AG-UI 响应格式的 Agent' : '选择 Agent（Promptfoo 评测必选）'
+                isP8
+                  ? '选择 P8 接口测试 Agent'
+                  : isAguiSuite
+                    ? '选择 AG-UI 响应格式的 Agent'
+                    : '选择 Agent（Promptfoo 评测必选）'
               }
             />
           </Form.Item>
+          {isP8 ? (
+            <Form.Item
+              name="operator"
+              label="PI 操作人"
+              tooltip="PI 平台用户名，用于报告归属与执行环境的团队作用域；留空使用服务端默认执行人"
+            >
+              <Input placeholder="例如 zhangsan；留空使用默认执行人" />
+            </Form.Item>
+          ) : null}
           <Form.Item name="note" label="备注">
             <Input placeholder="可选" />
           </Form.Item>
@@ -650,7 +816,7 @@ export default function RunsPage() {
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             <Space wrap>
               <Tag color={statusColor(detail.data.status)}>{statusLabel(detail.data.status)}</Tag>
-              <span>{detail.data.type}</span>
+              <span>{typeLabelById.get(detail.data.type) ?? detail.data.type}</span>
               <span>创建于 {new Date(detail.data.createdAt).toLocaleString('zh-CN')}</span>
             </Space>
             {detail.data.error ? (
@@ -667,6 +833,7 @@ export default function RunsPage() {
             ) : ['queued', 'running'].includes(detail.data.status) ? null : (
               <Tag>待人工判定</Tag>
             )}
+            {p8Result.data ? <P8ResultPanel result={p8Result.data} /> : null}
             {analysisData ? (
               <Space direction="vertical" style={{ width: '100%' }} size="small">
                 <Space wrap align="center">

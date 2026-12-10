@@ -26,7 +26,20 @@ export function suiteForType(type: string): SuiteId | undefined {
   return TYPE_SUITE[type];
 }
 
-export const SUITE_LIST: SuiteId[] = [...SUITES];
+/**
+ * 运行对应的用例集 id：
+ * - p8：runs.type 就是 case_set.id；
+ * - demo：没有用例；
+ * - 历史/promptfoo：type → suite（collection-agent），找不到时仍按 type 兜底。
+ */
+export function caseSetIdOfRun(run: {
+  type: string;
+  executor?: string | null;
+}): string | undefined {
+  if (run.type === 'demo' || run.executor === 'demo') return undefined;
+  if (run.executor === 'p8') return run.type;
+  return suiteForType(run.type) ?? run.type;
+}
 
 /**
  * provider 目录：从当前模块定位仓库根，dev(src) 与 runtime(dist) 层级一致。

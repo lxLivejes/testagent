@@ -1,8 +1,7 @@
 import { sql } from 'kysely';
 import type { FastifyInstance } from 'fastify';
 import { ok, VERSION } from '../../http.js';
-import { RUN_TYPES } from '../../runner.js';
-import { SUITE_LIST } from '../runs/config.js';
+import { listCaseSets, listRunTypes } from '../case-sets/service.js';
 
 export function registerHealthRoutes(app: FastifyInstance): void {
   app.get('/api/health', async (request, reply) => {
@@ -21,12 +20,13 @@ export function registerHealthRoutes(app: FastifyInstance): void {
 }
 
 export function registerMetaRoutes(app: FastifyInstance): void {
-  app.get('/api/meta', async () =>
-    ok({
+  app.get('/api/meta', async () => {
+    const [types, caseSets] = await Promise.all([listRunTypes(app.db), listCaseSets(app.db)]);
+    return ok({
       version: VERSION,
-      types: RUN_TYPES,
-      suites: SUITE_LIST,
+      types,
+      suites: caseSets.map((set) => set.id),
       promptfooEnabled: true,
-    }),
-  );
+    });
+  });
 }

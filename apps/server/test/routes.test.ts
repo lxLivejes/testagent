@@ -74,6 +74,16 @@ describe('运行接口契约（fake db）', () => {
   beforeAll(async () => {
     store = {
       runs: [],
+      caseSets: [
+        {
+          id: 'collection-agent',
+          name: '催收话术评测',
+          kind: 'promptfoo',
+          description: '',
+          created_at: new Date(),
+          updated_at: new Date(),
+        },
+      ],
       agents: [
         {
           id: 'agent-1',
@@ -460,7 +470,7 @@ describe('运行接口契约（fake db）', () => {
       payload: { suite: 'nope', record: { id: 'x', query: 'q' } },
     });
     expect(unknownSuite.statusCode).toBe(400);
-    expect(unknownSuite.json().message).toContain('suite');
+    expect(unknownSuite.json().message).toContain('评测集');
 
     const updated = await app.inject({
       method: 'PUT',
@@ -509,6 +519,35 @@ describe('运行接口契约（fake db）', () => {
       true,
     );
     expect(data.total).toBe(data.items.length);
+  });
+
+  it('运行列表按 case_ids 汇总当前用例库标签并去重', async () => {
+    store.cases[0]!.record = { query: 'q', forbidden: [], tags: ['fraud', 'phone'] };
+    store.cases[1]!.record = { query: 'q', forbidden: [], tags: ['fraud', 'strategy'] };
+    store.runs.push({
+      id: 'run-tags',
+      seq: 900,
+      type: 'collection-agent',
+      status: 'succeeded',
+      note: '',
+      agent_id: 'agent-1',
+      repeat: 1,
+      exit_code: 0,
+      case_ids: ['col-1', 'col-2'],
+      engine: 'promptfoo',
+      summary: null,
+      error: null,
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+      started_at: null,
+      finished_at: null,
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/api/runs?pageSize=100' });
+    expect(res.statusCode).toBe(200);
+    const run = res.json().data.items.find((item: { id: string }) => item.id === 'run-tags') as
+      { tags: string[] } | undefined;
+    expect(run?.tags).toEqual(['fraud', 'phone', 'strategy']);
   });
 
   it('meta 返回 suite 列表与 Promptfoo 启用状态', async () => {

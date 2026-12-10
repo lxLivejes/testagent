@@ -16,12 +16,38 @@ export const AgentResponseSchema = z.object({
   answerField: z.string().optional(),
 });
 
-export const AgentKindSchema = z.enum(['chat', 'llm']);
+export const AgentKindSchema = z.enum(['chat', 'llm', 'p8']);
 export type AgentKind = z.infer<typeof AgentKindSchema>;
+
+/** P8 接口测试 Agent：非对话，只绑定一个 PI 执行环境；请求与话术在运行期决定 */
+export const AgentP8Schema = z.object({
+  /** 执行环境：p8-exec 发报文 / 埋数使用 */
+  envCode: z.string().trim().min(1, 'P8 接口测试需要选择执行环境').max(32),
+  /**
+   * 话术环境：param-query 查话术使用。
+   * 留空 / 不传时回退到 envCode；两者可能是不同环境的库。
+   */
+  scriptEnvCode: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(1).max(32).optional(),
+  ),
+  /**
+   * 话术轮询默认值：10 分钟、每 10 秒一次。
+   * 允许调小用于排障，上限按 30 分钟收口，避免一条用例无限占用运行队列。
+   */
+  verify: z
+    .object({
+      intervalMs: z.number().int().min(500).max(60_000).default(10_000),
+      timeoutMs: z.number().int().min(1_000).max(1_800_000).default(600_000),
+    })
+    .default({}),
+});
+
+export type AgentP8 = z.infer<typeof AgentP8Schema>;
 
 export const AgentConfigSchema = z
   .object({
-    /** chat=对话 API（现有评测链路）；llm=单轮 LLM（配置待定，仅记录类型） */
+    /** chat=对话 API（现有评测链路）；llm=单轮 LLM（配置待定）；p8=接口测试（非对话） */
     kind: AgentKindSchema.optional(),
     /** 单轮 LLM 暂无可配置项，因此 Base URL 改由 kind=chat 的校验保证 */
     baseUrl: z.string().min(1).optional(),
@@ -31,13 +57,23 @@ export const AgentConfigSchema = z
     response: AgentResponseSchema.default({}),
     extraBody: z.record(z.unknown()).optional(),
     extraHeaders: z.record(z.string()).optional(),
+    /** kind=p8 时生效；其它类型忽略 */
+    p8: AgentP8Schema.optional(),
   })
   .superRefine((value, ctx) => {
-    if ((value.kind ?? 'chat') === 'chat' && !value.baseUrl?.trim()) {
+    const kind = value.kind ?? 'chat';
+    if (kind === 'chat' && !value.baseUrl?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['baseUrl'],
         message: '对话 API 需要填写 Base URL',
+      });
+    }
+    if (kind === 'p8' && !value.p8?.envCode?.trim()) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['p8', 'envCode'],
+        message: 'P8 接口测试需要选择执行环境',
       });
     }
   });
@@ -68,6 +104,129 @@ export interface AgentPublic {
   updatedAt: string;
 }
 
+/* ── PI 环境目录 ───────────────────────────────────────────── */
+
+/**
+ * 从 TestAgent-PI 读取的可用环境。
+ * 只暴露 code/name/mode/enabled/targetDbType；targetDb 的连接信息（含密码）不出服务端。
+ */
+export interface PiEnvironmentItem {
+  code: string;
+  name: string;
+  mode: string;
+  enabled: boolean;
+  targetDbType: string | null;
+}
+
+export interface PiEnvironmentList {
+  items: PiEnvironmentItem[];
+  fetchedAt: string;
+}
+
+/* ── 评测集 ─────────────────────────────────────────────────── */
+
+export const CaseSetKindSchema = z.enum(['promptfoo', 'p8']);
+export type CaseSetKind = z.infer<typeof CaseSetKindSchema>;
+
+/** 评测集：一组用例 + 一种执行器。cases.suite = CaseSet.id，runs.type = CaseSet.id */
+export interface CaseSet {
+  id: string;
+  name: string;
+  kind: CaseSetKind;
+  description: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const CreateCaseSetInputSchema = z.object({
+  name: z.string().trim().min(1, '评测集名称必填').max(100, '名称不能超过 100 字'),
+  kind: CaseSetKindSchema,
+  description: z.string().trim().max(500, '说明不能超过 500 字').default(''),
+});
+
+export type CreateCaseSetInput = z.input<typeof CreateCaseSetInputSchema>;
+
+export const UpdateCaseSetInputSchema = z.object({
+  name: z.string().trim().min(1).max(100).optional(),
+  description: z.string().trim().max(500).optional(),
+});
+
+export type UpdateCaseSetInput = z.input<typeof UpdateCaseSetInputSchema>;
+
+/* ── P8 用例 ───────────────────────────────────────────────── */
+
+export const P8AssertionSchema = z.object({
+  path: z.string().trim().min(1, '取值路径不能为空').max(200),
+  op: z.enum(['eq', 'ne', 'gt', 'lt', 'gte', 'lte', 'contains', 'matches']),
+  value: z.union([z.string(), z.number(), z.boolean()]),
+  desc: z.string().trim().max(200).optional(),
+});
+
+export type P8Assertion = z.infer<typeof P8AssertionSchema>;
+
+const TEMPLATE_VAR_RE = /\{\{([^{}]+)\}\}/g;
+
+function templateVars(template: string): string[] {
+  return [...template.matchAll(TEMPLATE_VAR_RE)].map((match) => match[1]!.trim());
+}
+
+/**
+ * P8 用例记录（存 cases.record）。
+ *
+ * 报文两种写法：
+ * - message：完整报文，执行器包成 message_template="{{body}}"+vars.body；
+ * - messageTemplate + vars：需要逐条替换占位符时使用。
+ */
+export const P8CaseRecordSchema = z
+  .object({
+    id: z.string().trim().min(1, '用例 ID 必填').max(100),
+    /** 客户编号：前端输入，用于轮询话术 SQL 的 ${custId} */
+    custId: z.string().trim().min(1, '客户编号必填').max(64),
+    txCode: z.string().trim().min(1, '交易码必填').max(64),
+    name: z.string().trim().max(100).optional(),
+    coveragePoint: z.string().trim().max(200).optional(),
+    /** 完整报文（二选一） */
+    message: z.string().min(1).optional(),
+    /** 报文模板（二选一），至少含一个 {{占位符}} */
+    messageTemplate: z.string().min(1).optional(),
+    vars: z.record(z.string()).default({}),
+    sqls: z.array(z.string().min(1)).max(50).default([]),
+    assertions: z.array(P8AssertionSchema).max(50).default([]),
+    expectedScript: z.string().optional(),
+    tags: z.array(z.string()).optional(),
+    severity: z.enum(['P0', 'P1', 'P2', 'P3']).default('P2'),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.message && !value.messageTemplate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messageTemplate'],
+        message: '请填写报文模板或完整报文',
+      });
+      return;
+    }
+    if (value.message || !value.messageTemplate) return;
+    const names = templateVars(value.messageTemplate);
+    if (names.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messageTemplate'],
+        message: '报文模板里至少需要一个 {{占位符}}',
+      });
+      return;
+    }
+    const missing = names.filter((name) => !(name in value.vars));
+    if (missing.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['vars'],
+        message: `变量缺少模板占位符：${missing.join(', ')}`,
+      });
+    }
+  });
+
+export type P8CaseRecord = z.infer<typeof P8CaseRecordSchema>;
+
 /* ── 运行 ───────────────────────────────────────────────────── */
 
 export const RunStatusSchema = z.enum([
@@ -97,13 +256,20 @@ export const RunSchema = z.object({
   id: z.string(),
   /** 全局自增运行编号；页面展示用 formatRunNumber 格式化为 RUN0000001 */
   seq: z.number().int().positive(),
+  /** 评测集 id；demo 为特殊值 */
   type: z.string(),
+  /** promptfoo / p8 / demo；历史运行由迁移回填 */
+  executor: z.string().nullable(),
+  /** P8 运行时传给 PI 的 operator */
+  operator: z.string().nullable(),
   status: RunStatusSchema,
   note: z.string(),
   agentId: z.string().nullable(),
   repeat: z.number().int().positive(),
   exitCode: z.number().nullable(),
   caseIds: z.array(z.string()).default([]),
+  /** 本次运行涉及用例的标签（按当前用例库汇总去重）；caseIds 为空或已删除的用例不计入 */
+  tags: z.array(z.string()).default([]),
   engine: z.string().nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -116,6 +282,8 @@ export const RunSchema = z.object({
       passed: z.number(),
       failed: z.number(),
       errors: z.number(),
+      /** P8：未写检查点、也没形成 DB 校验的用例数；不进通过率分母 */
+      skipped: z.number().optional(),
       passRate: z.number().optional(),
       score: z.unknown().optional(),
     })
@@ -132,11 +300,14 @@ export function formatRunNumber(seq: number): string {
 }
 
 export const CreateRunInputSchema = z.object({
+  /** 评测集 id；demo 为特殊值 */
   type: z.string().min(1).default('demo'),
   note: z.string().max(500).default(''),
   agentId: z.string().optional(),
   caseIds: z.array(z.string()).max(50).optional(),
   repeat: z.number().int().min(1).max(5).default(1),
+  /** P8：PI 用户名，决定报告归属与执行环境的团队作用域；留空由服务端默认值兜底 */
+  operator: z.string().trim().max(64).optional(),
 });
 
 export type CreateRunInput = z.input<typeof CreateRunInputSchema>;
@@ -314,6 +485,50 @@ export interface RunComparison {
   diffs: BaselineDiff[];
 }
 
+/* ── P8 运行结果 ──────────────────────────────────────────── */
+
+export type P8CaseStatus = 'PASSED' | 'FAILED' | 'SKIP' | 'ERROR' | 'NOT_RUN';
+
+export interface P8CaseResultView {
+  caseId: string;
+  description: string;
+  txCode: string;
+  custId: string;
+  status: P8CaseStatus;
+  success: boolean;
+  error?: string;
+  durationMs: number;
+  sendDurationMs?: number;
+  db?: unknown;
+  assertions?: unknown[];
+  report?: unknown;
+  raw?: unknown;
+  script?: string;
+  scriptMeta?: unknown;
+}
+
+export interface P8RunResultView {
+  kind: 'p8';
+  runId: string;
+  generatedAt: string;
+  /** 执行环境（p8-exec） */
+  envCode: string;
+  /** 话术环境（param-query）；未配置时等于 envCode */
+  scriptEnvCode: string;
+  operator: string | null;
+  caseSetId: string;
+  results: P8CaseResultView[];
+  summary: {
+    total: number;
+    passed: number;
+    failed: number;
+    errors: number;
+    skipped: number;
+    passRate: number | null;
+    score: null;
+  };
+}
+
 export interface BaselineSummary {
   type: string;
   runId: string;
@@ -348,6 +563,8 @@ export interface RunCaseStat {
   passK: boolean;
   flaky: boolean;
   runs: number;
+  /** 逐轮分数（0–100），按下标对应第几轮；历史运行没有该字段 */
+  attemptScores?: Array<number | null>;
 }
 
 /** runs.analysis 列的结构（历史行可能缺少 partial / caseStats） */
@@ -366,6 +583,8 @@ export interface RunAnalysisSnapshot {
   caseSetHash: string;
   partial: boolean;
   caseStats: RunCaseStat[];
+  /** 整次运行逐轮质量分（各用例该轮分数均值 ×100）；历史运行没有该字段 */
+  roundScores?: Array<number | null>;
 }
 
 export interface TrendPoint {
@@ -387,6 +606,8 @@ export interface TrendPoint {
   flakyCases: number;
   errorRate: number | null;
   weightedPassKRate: number | null;
+  /** 逐轮质量分；历史运行没有该字段，前端退回整体均分 */
+  roundScores?: Array<number | null>;
 }
 
 export interface TrendResponse {
@@ -399,6 +620,8 @@ export interface TrendCaseResult {
   passRate: number;
   passK: boolean;
   flaky: boolean;
+  /** 逐轮分数；历史运行没有该字段，前端退回平均分 */
+  attemptScores?: Array<number | null>;
 }
 
 export interface TrendCasePoint {
@@ -447,5 +670,23 @@ export interface JudgePromptSettings {
   /** 当前生效的提示词：已保存值，未保存时为内置默认值 */
   systemPrompt: string;
   isDefault: boolean;
+  updatedAt: string | null;
+}
+
+/* ── P8 话术查询 ───────────────────────────────────────────── */
+
+/**
+ * 话术查询 SQL：只支持 select 单列 from 单表 where ... 的受限形式，
+ * 其中客户编号列用 ${custId} 占位；服务端保存时严格校验。
+ */
+export const ScriptQuerySettingsSchema = z.object({
+  sql: z.string().trim().min(1, '话术查询 SQL 不能为空').max(20000, 'SQL 不能超过 20000 字'),
+});
+
+export type ScriptQuerySettingsInput = z.infer<typeof ScriptQuerySettingsSchema>;
+
+export interface ScriptQuerySettings {
+  sql: string;
+  configured: boolean;
   updatedAt: string | null;
 }

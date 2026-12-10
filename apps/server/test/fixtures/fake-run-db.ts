@@ -18,6 +18,8 @@ export interface RunRowLike {
   exit_code: number | null;
   case_ids: string[] | null;
   engine: string | null;
+  executor?: string | null;
+  operator?: string | null;
   analysis?: unknown;
   summary: unknown;
   error: string | null;
@@ -49,9 +51,19 @@ export interface SettingRowLike {
   updated_at: Date;
 }
 
+export interface CaseSetRowLike {
+  id: string;
+  name: string;
+  kind: string;
+  description: string;
+  created_at: Date;
+  updated_at: Date;
+}
+
 export interface RunFakeStore {
   runs: RunRowLike[];
   agents: AgentRowLike[];
+  caseSets?: CaseSetRowLike[];
   cases: CaseRowLike[];
   runConfigIds: string[];
   writes: Write[];
@@ -135,6 +147,8 @@ class RecordingRunDriver implements Driver {
             ? (JSON.parse(rawCaseIds) as string[])
             : ((rawCaseIds as string[] | null) ?? null),
         engine: null,
+        executor: (values.get('executor') as string | null) ?? null,
+        operator: (values.get('operator') as string | null) ?? null,
         analysis: null,
         summary: null,
         error: null,
@@ -172,8 +186,78 @@ class RecordingRunDriver implements Driver {
         const ids = new Set(indices.map((index) => String(compiled.parameters[index])));
         return { rows: this.store.runs.filter((row) => ids.has(row.id)) };
       }
-      const id = lastParam(compiled.parameters);
-      return { rows: id ? this.store.runs.filter((row) => row.id === String(id)) : [] };
+      // where "id" = $n：单条查询
+      const idIdx = paramIndex(compiled.sql, 'id');
+      if (idIdx >= 0) {
+        return {
+          rows: this.store.runs.filter((row) => row.id === String(compiled.parameters[idIdx])),
+        };
+      }
+      // 列表查询：应用 type/status 过滤并按创建时间倒序，与真实查询一致
+      let rows = this.store.runs.slice();
+      const typeIdx = paramIndex(compiled.sql, 'type');
+      if (typeIdx >= 0) {
+        rows = rows.filter((row) => row.type === String(compiled.parameters[typeIdx]));
+      }
+      const statusIdx = paramIndex(compiled.sql, 'status');
+      if (statusIdx >= 0) {
+        rows = rows.filter((row) => row.status === String(compiled.parameters[statusIdx]));
+      }
+      if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
+      rows.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
+      return { rows };
+    }
+    if (/insert into ["']case_sets["']?/.test(compiled.sql)) {
+      const columns = this.insertColumns(compiled.sql, 'case_sets');
+      const values = new Map(columns.map((column, index) => [column, compiled.parameters[index]]));
+      const row: CaseSetRowLike = {
+        id: String(values.get('id')),
+        name: String(values.get('name')),
+        kind: String(values.get('kind')),
+        description: String(values.get('description') ?? ''),
+        created_at: values.get('created_at') as Date,
+        updated_at: values.get('updated_at') as Date,
+      };
+      (this.store.caseSets ??= []).push(row);
+      return { rows: [row] };
+    }
+    if (/update ["']case_sets["']?/.test(compiled.sql)) {
+      const setIdx = compiled.sql.indexOf('set ');
+      const rest = compiled.sql.slice(setIdx + 4);
+      const whereIdx = rest.indexOf(' where ');
+      const whereClause = whereIdx >= 0 ? rest.slice(whereIdx + 6) : '';
+      const setClause = (whereIdx >= 0 ? rest.slice(0, whereIdx) : rest).trim();
+      const setPairs = new Map<string, number>();
+      for (const m of setClause.matchAll(/"(\w+)"\s*=\s*\$(\d+)/g)) {
+        setPairs.set(m[1], parseInt(m[2], 10) - 1);
+      }
+      const idIdx = paramIndex(whereClause, 'id');
+      const id = idIdx >= 0 ? String(compiled.parameters[idIdx]) : '';
+      const applies: CaseSetRowLike[] = [];
+      this.store.caseSets = (this.store.caseSets ?? []).map((row) => {
+        if (row.id !== id) return row;
+        const next = { ...row } as Record<string, unknown>;
+        for (const [column, paramIdx] of setPairs) next[column] = compiled.parameters[paramIdx];
+        const updated = next as unknown as CaseSetRowLike;
+        applies.push(updated);
+        return updated;
+      });
+      return { rows: applies };
+    }
+    if (/delete from ["']case_sets["']?/.test(compiled.sql)) {
+      const id = String(lastParam(compiled.parameters));
+      this.store.caseSets = (this.store.caseSets ?? []).filter((row) => row.id !== id);
+      return { rows: [] };
+    }
+    if (/from ["']case_sets["']?/.test(compiled.sql)) {
+      let rows = (this.store.caseSets ?? []).slice();
+      const idIdx = paramIndex(compiled.sql, 'id');
+      if (idIdx >= 0) {
+        rows = rows.filter((row) => row.id === String(compiled.parameters[idIdx]));
+      }
+      if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
+      rows.sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+      return { rows };
     }
     if (/from "agents"/.test(compiled.sql)) {
       const id = lastParam(compiled.parameters);
@@ -323,6 +407,20 @@ class RecordingRunDriver implements Driver {
       this.store.runConfigIds.push(runId ?? `cfg-${this.store.runConfigIds.length + 1}`);
       return { rows: [] };
     }
+    if (/insert into ["']run_results["']?/.test(compiled.sql)) {
+      const columns = this.insertColumns(compiled.sql, 'run_results');
+      const values = new Map(columns.map((column, index) => [column, compiled.parameters[index]]));
+      const next = {
+        run_id: String(values.get('run_id')),
+        result: values.get('result'),
+        created_at: (values.get('created_at') as Date | undefined) ?? new Date(),
+      };
+      const results = (this.store.runResults ??= []);
+      const index = results.findIndex((row) => row.run_id === next.run_id);
+      if (index >= 0) results[index] = next;
+      else results.push(next);
+      return { rows: [next] };
+    }
     if (/from ["']run_results["']/.test(compiled.sql)) {
       const runId = lastParam(compiled.parameters);
       return {
@@ -364,8 +462,8 @@ class RecordingRunDriver implements Driver {
   }
 
   /** 解析 insert into "runs" (col1, col2, …) 的列名，按参数顺序映射 */
-  private insertColumns(sql: string): string[] {
-    const match = sql.match(/insert into ["']?runs["']?\s*\(([^)]+)\)/i);
+  private insertColumns(sql: string, table = 'runs'): string[] {
+    const match = sql.match(new RegExp(`insert into ["']?${table}["']?\\s*\\(([^)]+)\\)`, 'i'));
     if (!match) return [];
     return match[1]!.split(',').map((column) => column.trim().replace(/^["']|["']$/g, ''));
   }

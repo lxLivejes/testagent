@@ -13,7 +13,7 @@ import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { conflict, notFound } from '../../errors.js';
 import { getBaseline, toBaselineSummary } from '../baselines/service.js';
 import { analyzePromptfooResult, compareAnalysis, type AnalysisResult } from './analysis.js';
-import { listSuiteCases, suiteForType } from './config.js';
+import { caseSetIdOfRun, listSuiteCases } from './config.js';
 
 export type RunRow = Selectable<Database['runs']>;
 
@@ -24,23 +24,32 @@ export interface RunListQuery extends PaginationQuery {
 
 export interface RunCreateInput {
   type: string;
+  executor: string;
   note: string;
   agentId: string | undefined;
   caseIds?: string[];
   repeat: number;
+  operator?: string;
 }
 
-export function toRun(row: RunRow, verdictSummary: VerdictSummary | null = null): Run {
+export function toRun(
+  row: RunRow,
+  verdictSummary: VerdictSummary | null = null,
+  tags: string[] = [],
+): Run {
   return {
     id: row.id,
     seq: row.seq,
     type: row.type,
+    executor: row.executor ?? null,
+    operator: row.operator ?? null,
     status: row.status as Run['status'],
     note: row.note,
     agentId: row.agent_id,
     repeat: row.repeat,
     exitCode: row.exit_code ?? null,
     caseIds: Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [],
+    tags,
     engine: row.engine ?? null,
     createdAt: row.created_at.toISOString(),
     updatedAt: row.updated_at.toISOString(),
@@ -86,6 +95,59 @@ function verdictSummaryOf(row: RunRow, count: VerdictCount | undefined): Verdict
   return { total: summary?.total ?? count.judged, ...count };
 }
 
+/**
+ * 运行涉及用例的标签：按 type→suite 分组批量查 cases，再按 case_ids 顺序去重合并。
+ * 取当前用例库而非运行快照；整 suite 运行完成前 case_ids 为空，标签也为空。
+ */
+async function runTags(db: Kysely<Database>, rows: RunRow[]): Promise<Map<string, string[]>> {
+  const idsBySuite = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const suite = caseSetIdOfRun(row);
+    const ids = Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [];
+    if (!suite || !ids.length) continue;
+    const set = idsBySuite.get(suite) ?? new Set<string>();
+    for (const id of ids) set.add(id);
+    idsBySuite.set(suite, set);
+  }
+
+  const tagsByKey = new Map<string, string[]>();
+  await Promise.all(
+    [...idsBySuite].map(async ([suite, ids]) => {
+      const cases = await db
+        .selectFrom('cases')
+        .select(['id', 'record'])
+        .where('suite', '=', suite)
+        .where('id', 'in', [...ids])
+        .execute();
+      for (const item of cases) {
+        const record = (item.record as Record<string, unknown> | null) ?? {};
+        tagsByKey.set(
+          `${suite}/${item.id}`,
+          Array.isArray(record.tags)
+            ? record.tags.map((tag) => String(tag).trim()).filter(Boolean)
+            : [],
+        );
+      }
+    }),
+  );
+
+  return new Map(
+    rows.map((row) => {
+      const suite = caseSetIdOfRun(row);
+      const ids = Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [];
+      const tags: string[] = [];
+      if (suite) {
+        for (const id of ids) {
+          for (const tag of tagsByKey.get(`${suite}/${id}`) ?? []) {
+            if (!tags.includes(tag)) tags.push(tag);
+          }
+        }
+      }
+      return [row.id, tags] as const;
+    }),
+  );
+}
+
 /** 单次运行的人工判定汇总；没有任何判定时返回 null */
 export async function getRunVerdictSummary(
   db: Kysely<Database>,
@@ -109,13 +171,18 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
       .offset(offsetOf(query))
       .execute(),
   ]);
-  const counts = await verdictCounts(
-    db,
-    rows.map((row) => row.id),
-  );
+  const [counts, tags] = await Promise.all([
+    verdictCounts(
+      db,
+      rows.map((row) => row.id),
+    ),
+    runTags(db, rows),
+  ]);
 
   return {
-    items: rows.map((row) => toRun(row, verdictSummaryOf(row, counts.get(row.id)))),
+    items: rows.map((row) =>
+      toRun(row, verdictSummaryOf(row, counts.get(row.id)), tags.get(row.id) ?? []),
+    ),
     total: Number(countRow?.count ?? 0),
     page: query.page,
     pageSize: query.pageSize,
@@ -131,7 +198,11 @@ export async function getRun(db: Kysely<Database>, id: string): Promise<RunRow> 
 /** 详情接口：附带人工判定汇总，未判定时为 null */
 export async function getRunView(db: Kysely<Database>, id: string): Promise<Run> {
   const row = await getRun(db, id);
-  return toRun(row, await getRunVerdictSummary(db, row));
+  const [verdictSummary, tags] = await Promise.all([
+    getRunVerdictSummary(db, row),
+    runTags(db, [row]),
+  ]);
+  return toRun(row, verdictSummary, tags.get(row.id) ?? []);
 }
 
 /** 设置或清除一次执行的人工判定；verdict=null 时删除该条记录 */
@@ -190,6 +261,8 @@ export async function createRun(
         id,
         seq: Number(counter.value),
         type: input.type,
+        executor: input.executor,
+        operator: input.operator?.trim() || null,
         status: 'queued',
         note: input.note,
         agent_id: input.agentId ?? null,
@@ -256,8 +329,16 @@ export interface RunAnalysisView {
 export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<RunAnalysisView> {
   const run = await getRun(db, id);
   const result = await getRunResult(db, id);
-  const suite = suiteForType(run.type);
-  const analysis = analyzePromptfooResult(result, suite);
+  const suite = caseSetIdOfRun(run);
+  // P8 结果外层是 kind=p8 的执行明细，analysis 字段才是与 Promptfoo 同构的判定行
+  const analysisSource =
+    result &&
+    typeof result === 'object' &&
+    !Array.isArray(result) &&
+    (result as Record<string, unknown>).kind === 'p8'
+      ? ((result as Record<string, unknown>).analysis ?? { results: [] })
+      : result;
+  const analysis = analyzePromptfooResult(analysisSource, suite);
 
   const baselineRow = suite ? await getBaseline(db, suite) : null;
   const baselineRecord = baselineRow
@@ -286,7 +367,11 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
     const expectedById = new Map(
       suiteCases.map((item) => [
         item.id,
-        typeof item.record.expected_script === 'string' ? item.record.expected_script.trim() : '',
+        typeof item.record.expected_script === 'string'
+          ? item.record.expected_script.trim()
+          : typeof item.record.expectedScript === 'string'
+            ? item.record.expectedScript.trim()
+            : '',
       ]),
     );
     for (const item of analysis.cases) {

@@ -48,6 +48,14 @@ services:
       JUDGE_API_KEY: ${JUDGE_API_KEY:-}
       JUDGE_MODEL: ${JUDGE_MODEL:-}
       JUDGE_TIMEOUT_MS: ${JUDGE_TIMEOUT_MS:-120000}
+      # TestAgent-PI 接入：环境列表需要登录态，p8-exec / param-query 免鉴权
+      PI_API_BASE_URL: ${PI_API_BASE_URL:-}
+      PI_API_USERNAME: ${PI_API_USERNAME:-}
+      PI_API_PASSWORD: ${PI_API_PASSWORD:-}
+      PI_API_TOKEN: ${PI_API_TOKEN:-}
+      PI_HTTP_TIMEOUT_MS: ${PI_HTTP_TIMEOUT_MS:-10000}
+      PI_P8_TIMEOUT_MS: ${PI_P8_TIMEOUT_MS:-90000}
+      PI_ENV_CACHE_TTL_MS: ${PI_ENV_CACHE_TTL_MS:-60000}
       TZ: Asia/Shanghai
     networks:
       - testagent-net

@@ -1,6 +1,11 @@
 import type { Kysely, Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
-import type { CaseInput, CaseItem, Paginated } from '@testagent/shared';
+import {
+  P8CaseRecordSchema,
+  type CaseInput,
+  type CaseItem,
+  type Paginated,
+} from '@testagent/shared';
 import { conflict, notFound, validation } from '../../errors.js';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 
@@ -122,6 +127,21 @@ export function normalizeCaseRecord(
   return record;
 }
 
+/** P8 用例归一化：严格按 P8 结构校验，不走对话用例的 query 必填规则 */
+export function normalizeP8CaseRecord(
+  suite: string,
+  input: Record<string, unknown>,
+): Record<string, unknown> {
+  const parsed = P8CaseRecordSchema.safeParse({ ...input, id: String(input.id ?? '') });
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map((issue) => `${issue.path.join('.') || 'record'}: ${issue.message}`)
+      .join('; ');
+    throw validation(detail);
+  }
+  return { ...parsed.data, suite };
+}
+
 export async function listCases(
   db: Kysely<Database>,
   query: CaseListQuery,
@@ -161,8 +181,20 @@ async function getCaseRow(
     .executeTakeFirst();
 }
 
-export async function createCase(db: Kysely<Database>, input: CaseInput): Promise<CaseItem> {
-  const record = normalizeCaseRecord(input.suite, input.record);
+function normalizeFor(
+  kind: string | undefined,
+  suite: string,
+  record: Record<string, unknown>,
+): Record<string, unknown> {
+  return kind === 'p8' ? normalizeP8CaseRecord(suite, record) : normalizeCaseRecord(suite, record);
+}
+
+export async function createCase(
+  db: Kysely<Database>,
+  input: CaseInput,
+  kind?: string,
+): Promise<CaseItem> {
+  const record = normalizeFor(kind, input.suite, input.record);
   const id = String(record.id);
 
   if (await getCaseRow(db, input.suite, id)) {
@@ -196,11 +228,12 @@ export async function updateCase(
   suite: string,
   id: string,
   input: { record: Record<string, unknown> },
+  kind?: string,
 ): Promise<CaseItem> {
   if (!(await getCaseRow(db, suite, id))) {
     throw notFound(`用例不存在：${suite}/${id}`);
   }
-  const record = normalizeCaseRecord(suite, { ...input.record, id });
+  const record = normalizeFor(kind, suite, { ...input.record, id });
 
   const row = await db
     .updateTable('cases')

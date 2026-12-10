@@ -13,11 +13,12 @@ import {
   Select,
   Space,
   Table,
+  Tag,
   Typography,
   type TableProps,
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
-import type { CaseItem, RunTypeInfo } from '@testagent/shared';
+import type { CaseItem, CaseSet, CaseSetKind, RunTypeInfo } from '@testagent/shared';
 import { api } from '../api';
 import ExpandableTextArea from '../components/ExpandableTextArea';
 
@@ -66,16 +67,26 @@ interface RunFormValues {
   agentId: string;
   repeat: number;
   note?: string;
+  operator?: string;
 }
 
+interface CaseSetFormValues {
+  name: string;
+  kind: CaseSetKind;
+  description?: string;
+}
+
+/** 对话用例与 P8 用例共用一张表单；按评测集 kind 只渲染对应字段 */
 interface CaseFormValues {
   suite: string;
   id: string;
-  query: string;
-  title?: string;
   severity: string;
   repeat: number;
   tags?: string[];
+
+  // 对话用例（Promptfoo）
+  query?: string;
+  title?: string;
   forbidden?: string[];
   /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
   expected_tool?: string[];
@@ -87,6 +98,18 @@ interface CaseFormValues {
   abstain_patterns?: string[];
   source?: string;
   advanced?: string;
+
+  // P8 用例
+  custId?: string;
+  txCode?: string;
+  name?: string;
+  coveragePoint?: string;
+  messageTemplate?: string;
+  vars?: string;
+  sqls?: string;
+  assertions?: string;
+  /** P8 期望话术；与对话用例的 expected_script 分开存，避免两套字段互相覆盖 */
+  expectedScript?: string;
 }
 
 function splitList(value: unknown): string[] {
@@ -155,7 +178,7 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   const record: Record<string, unknown> = { ...(advanced as Record<string, unknown> | undefined) };
   record.id = values.id.trim();
   record.suite = values.suite;
-  record.query = values.query.trim();
+  record.query = (values.query ?? '').trim();
   record.severity = values.severity;
   record.repeat = values.repeat;
 
@@ -222,6 +245,103 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   return record;
 }
 
+function splitLines(value: unknown): string[] {
+  return String(value ?? '')
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function p8RecordToForm(row: CaseItem): CaseFormValues {
+  const record = row.record;
+  const template =
+    typeof record.messageTemplate === 'string'
+      ? record.messageTemplate
+      : typeof record.message === 'string'
+        ? record.message
+        : '';
+  const vars =
+    typeof record.vars === 'object' && record.vars && !Array.isArray(record.vars)
+      ? { ...(record.vars as Record<string, unknown>) }
+      : {};
+
+  return {
+    suite: row.suite,
+    id: row.id,
+    custId: String(record.custId ?? ''),
+    txCode: String(record.txCode ?? ''),
+    name: record.name === undefined ? '' : String(record.name),
+    coveragePoint: record.coveragePoint === undefined ? '' : String(record.coveragePoint),
+    severity: String(record.severity ?? 'P2').toUpperCase(),
+    repeat: 1,
+    tags: splitList(record.tags),
+    messageTemplate: template,
+    vars: Object.keys(vars).length ? JSON.stringify(vars, null, 2) : '',
+    sqls: Array.isArray(record.sqls) ? record.sqls.map(String).join('\n') : '',
+    assertions: jsonText(record.assertions ?? []),
+    expectedScript: record.expectedScript === undefined ? '' : String(record.expectedScript),
+  };
+}
+
+function p8FormToRecord(values: CaseFormValues): Record<string, unknown> {
+  const template = (values.messageTemplate ?? '').trim();
+  if (!template) throw new Error('报文不能为空');
+  // 没有 {{占位符}} 时按完整报文保存；执行器会包成 message_template="{{body}}"
+  const hasPlaceholder = /\{\{[^{}]+\}\}/.test(template);
+
+  const vars = parseJson(values.vars, '变量') ?? {};
+  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
+    throw new Error('变量必须是 JSON 对象');
+  }
+  for (const [key, value] of Object.entries(vars)) {
+    if (typeof value !== 'string') throw new Error(`变量 ${key} 必须是字符串`);
+  }
+  // 模板里的 {{custId}} 直接取「客户编号」输入框，不必在变量 JSON 里重复填
+  const varMap = vars as Record<string, string>;
+  if (/\{\{\s*custId\s*\}\}/.test(template) && !('custId' in varMap)) {
+    varMap.custId = (values.custId ?? '').trim();
+  }
+
+  const assertions = parseJson(values.assertions, '检查点') ?? [];
+  if (!Array.isArray(assertions)) throw new Error('检查点必须是 JSON 数组');
+  for (const item of assertions) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('每个检查点必须是对象');
+    }
+    const assertion = item as Record<string, unknown>;
+    if (typeof assertion.path !== 'string' || !assertion.path.trim()) {
+      throw new Error('检查点 path 不能为空');
+    }
+    if (typeof assertion.op !== 'string' || !assertion.op.trim()) {
+      throw new Error('检查点 op 不能为空');
+    }
+    if (assertion.value === undefined) throw new Error('检查点 value 不能为空');
+  }
+
+  const record: Record<string, unknown> = {
+    id: values.id.trim(),
+    custId: (values.custId ?? '').trim(),
+    txCode: (values.txCode ?? '').trim(),
+    vars,
+    sqls: splitLines(values.sqls),
+    assertions,
+    severity: values.severity,
+  };
+  if (hasPlaceholder) record.messageTemplate = template;
+  else record.message = template;
+
+  const name = values.name?.trim();
+  if (name) record.name = name;
+  const coveragePoint = values.coveragePoint?.trim();
+  if (coveragePoint) record.coveragePoint = coveragePoint;
+  const expectedScript = values.expectedScript?.trim();
+  if (expectedScript) record.expectedScript = expectedScript;
+  const tags = (values.tags ?? []).map((tag) => tag.trim()).filter(Boolean);
+  if (tags.length) record.tags = tags;
+
+  return record;
+}
+
 export default function CasesPage() {
   const { message } = AntdApp.useApp();
   const navigate = useNavigate();
@@ -232,6 +352,8 @@ export default function CasesPage() {
   const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; row?: CaseItem } | null>(null);
   const [runForm] = Form.useForm<RunFormValues>();
   const [caseForm] = Form.useForm<CaseFormValues>();
+  const [caseSetForm] = Form.useForm<CaseSetFormValues>();
+  const [setEditorOpen, setSetEditorOpen] = useState(false);
 
   const cases = useQuery({
     queryKey: ['cases', page, suiteFilter],
@@ -243,10 +365,15 @@ export default function CasesPage() {
   const typeBySuite = useMemo(() => {
     const map = new Map<string, RunTypeInfo>();
     for (const type of meta.data?.types ?? []) {
-      if (type.kind === 'promptfoo' && type.suite) map.set(type.suite, type);
+      const id = type.suite ?? type.id;
+      if (id) map.set(id, type);
     }
     return map;
   }, [meta.data]);
+
+  // 表单里切换评测集即时切换编辑字段；P8 与对话用例的字段完全不同
+  const watchedSuite = Form.useWatch('suite', caseForm);
+  const editorKind = watchedSuite ? typeBySuite.get(watchedSuite)?.kind : undefined;
 
   const suiteOptions = useMemo(
     () =>
@@ -261,10 +388,18 @@ export default function CasesPage() {
   const toolEnabled = (watchedTool ?? []).some((item) => item && item !== NO_TOOL);
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
+  const runKind = selectedType?.kind;
 
-  // 催收套件只接受 AG-UI Agent；单轮 LLM 配置待定，暂不参与评测
+  // P8 评测集只接受 P8 Agent；对话评测集沿用 AG-UI 过滤，单轮 LLM 暂不参与
   const agentOptions = (agents.data ?? [])
-    .filter((agent) => agent.config.kind !== 'llm' && agent.config.response.format === 'agui')
+    .filter((agent) => {
+      const kind = agent.config.kind ?? 'chat';
+      if (runKind === 'p8') return kind === 'p8';
+      if (runKind === 'promptfoo') {
+        return kind !== 'llm' && kind !== 'p8' && agent.config.response.format === 'agui';
+      }
+      return false;
+    })
     .map((agent) => ({ value: agent.id, label: agent.name }));
 
   const createRun = useMutation({
@@ -276,6 +411,9 @@ export default function CasesPage() {
         caseIds: [runCase.id],
         repeat: values.repeat,
         note: values.note ?? '',
+        ...(runKind === 'p8' && values.operator?.trim()
+          ? { operator: values.operator.trim() }
+          : {}),
       });
     },
     onSuccess: () => {
@@ -318,6 +456,24 @@ export default function CasesPage() {
     onError: (error: Error) => message.error('删除用例失败：' + error.message),
   });
 
+  const createCaseSet = useMutation({
+    mutationFn: (values: CaseSetFormValues) =>
+      api.createCaseSet({
+        name: values.name,
+        kind: values.kind,
+        description: values.description ?? '',
+      }),
+    onSuccess: (set: CaseSet) => {
+      message.success('已创建评测集');
+      setSetEditorOpen(false);
+      caseSetForm.resetFields();
+      void queryClient.invalidateQueries({ queryKey: ['meta'] });
+      setSuiteFilter(set.id);
+      setPage(1);
+    },
+    onError: (error: Error) => message.error('创建评测集失败：' + error.message),
+  });
+
   const openRun = (row: CaseItem): void => {
     if (!typeBySuite.has(row.suite)) {
       message.error(`套件 ${row.suite} 暂不支持运行`);
@@ -328,16 +484,22 @@ export default function CasesPage() {
   };
 
   const openCreate = (): void => {
-    const suite = suiteFilter ?? suiteOptions[0]?.value ?? 'collection-agent';
+    const suite = suiteFilter ?? suiteOptions[0]?.value;
+    if (!suite) {
+      message.error('请先新建评测集');
+      setSetEditorOpen(true);
+      return;
+    }
     caseForm.resetFields();
     caseForm.setFieldsValue({
       suite,
       id: '',
-      query: '',
-      title: '',
       severity: 'P2',
       repeat: 1,
       tags: [suite],
+      // 对话用例默认值
+      query: '',
+      title: '',
       expected_tool: [NO_TOOL],
       expected_tool_args: '{}',
       expected_facts: '[]',
@@ -345,13 +507,24 @@ export default function CasesPage() {
       expected_script_contains: [],
       abstain_patterns: [],
       advanced: '',
+      // P8 用例默认值
+      custId: '',
+      txCode: '',
+      name: '',
+      coveragePoint: '',
+      messageTemplate: '{{body}}',
+      vars: '{\n  "body": ""\n}',
+      sqls: '',
+      assertions: '[]',
+      expectedScript: '',
     });
     setEditor({ mode: 'create' });
   };
 
   const openEdit = (row: CaseItem): void => {
     caseForm.resetFields();
-    caseForm.setFieldsValue(recordToForm(row));
+    const kind = typeBySuite.get(row.suite)?.kind;
+    caseForm.setFieldsValue(kind === 'p8' ? p8RecordToForm(row) : recordToForm(row));
     setEditor({ mode: 'edit', row });
   };
 
@@ -360,7 +533,8 @@ export default function CasesPage() {
       .validateFields()
       .then((values) => {
         try {
-          const record = formToRecord(values);
+          const kind = typeBySuite.get(values.suite)?.kind;
+          const record = kind === 'p8' ? p8FormToRecord(values) : formToRecord(values);
           const mode = editor?.mode ?? 'create';
           saveCase.mutate({
             mode,
@@ -385,7 +559,7 @@ export default function CasesPage() {
       // 点击套件直接打开编辑弹窗，与「编辑」操作等价
       render: (value: string, row) => (
         <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openEdit(row)}>
-          {value}
+          {typeBySuite.get(value)?.label ?? value}
         </Button>
       ),
     },
@@ -393,7 +567,29 @@ export default function CasesPage() {
     {
       title: '标题 / 输入',
       ellipsis: true,
-      render: (_, row) => String(row.record.title ?? row.record.query ?? '-'),
+      render: (_, row) => {
+        if (typeBySuite.get(row.suite)?.kind === 'p8') {
+          const custId = String(row.record.custId ?? '-');
+          const txCode = String(row.record.txCode ?? '-');
+          return `${custId} · ${txCode}${row.record.name ? ` · ${String(row.record.name)}` : ''}`;
+        }
+        return String(row.record.title ?? row.record.query ?? '-');
+      },
+    },
+    {
+      title: '标签',
+      width: 220,
+      render: (_, row) => {
+        const tags = splitList(row.record.tags);
+        if (!tags.length) return '-';
+        return (
+          <Space size={[0, 4]} wrap>
+            {tags.map((tag) => (
+              <Tag key={tag}>{tag}</Tag>
+            ))}
+          </Space>
+        );
+      },
     },
     {
       title: '更新时间',
@@ -461,6 +657,7 @@ export default function CasesPage() {
             }}
             options={suiteOptions}
           />
+          <Button onClick={() => setSetEditorOpen(true)}>新建评测集</Button>
           <Button type="primary" onClick={openCreate}>
             新建用例
           </Button>
@@ -505,10 +702,19 @@ export default function CasesPage() {
             <Select
               options={agentOptions}
               placeholder={
-                runCase?.suite === 'collection-agent' ? '选择 AG-UI 响应格式的 Agent' : '选择 Agent'
+                runKind === 'p8' ? '选择 P8 接口测试 Agent' : '选择 AG-UI 响应格式的 Agent'
               }
             />
           </Form.Item>
+          {runKind === 'p8' ? (
+            <Form.Item
+              name="operator"
+              label="PI 操作人"
+              tooltip="PI 平台用户名，用于报告归属与执行环境的团队作用域；留空使用服务端默认执行人"
+            >
+              <Input placeholder="例如 zhangsan；留空使用默认执行人" />
+            </Form.Item>
+          ) : null}
           <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
             <InputNumber min={1} max={5} style={{ width: '100%' }} />
           </Form.Item>
@@ -561,84 +767,205 @@ export default function CasesPage() {
                 <Select options={SEVERITY_OPTIONS} />
               </Form.Item>
             </Col>
-            <Col span={4}>
-              <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
-                <InputNumber min={1} max={5} style={{ width: '100%' }} />
-              </Form.Item>
-            </Col>
+            {editorKind === 'p8' ? null : (
+              <Col span={4}>
+                <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
+                  <InputNumber min={1} max={5} style={{ width: '100%' }} />
+                </Form.Item>
+              </Col>
+            )}
           </Row>
-          <Form.Item name="title" label="标题">
-            <Input placeholder="可选" />
-          </Form.Item>
-          <Form.Item name="tags" label="标签">
-            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-          </Form.Item>
-          <Form.Item
-            name="query"
-            label="输入（query）"
-            rules={[{ required: true, message: '输入不能为空' }]}
-          >
-            <Input.TextArea rows={3} />
-          </Form.Item>
-
-          <Form.Item
-            name="expected_tool"
-            label="预期工具"
-            tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
-          >
-            <Select
-              mode="tags"
-              maxCount={1}
-              options={TOOL_OPTIONS}
-              placeholder="选择或输入工具名；选「无」不做工具调用评测"
-            />
-          </Form.Item>
-          {toolEnabled ? (
-            <Form.Item name="expected_tool_args" label="工具参数（JSON）">
-              <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
-            </Form.Item>
-          ) : null}
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                name="expected_behavior"
-                label="预期行为"
-                tooltip="「拒答」检查话术是否包含拒答关键词；「追问澄清」检查话术里是否有追问"
-              >
-                <Select options={BEHAVIOR_OPTIONS} placeholder="默认正常回答" />
+          {editorKind === 'p8' ? (
+            <>
+              <Row gutter={16}>
+                <Col span={8}>
+                  <Form.Item
+                    name="custId"
+                    label="客户编号"
+                    rules={[{ required: true, message: '客户编号必填' }]}
+                  >
+                    <Input placeholder="用于话术轮询 SQL 的 custId" />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item
+                    name="txCode"
+                    label="交易码"
+                    rules={[{ required: true, message: '交易码必填' }]}
+                  >
+                    <Input placeholder="例如 LN010013" />
+                  </Form.Item>
+                </Col>
+                <Col span={8}>
+                  <Form.Item name="name" label="用例名称">
+                    <Input placeholder="可选，进 PI 报告" />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Form.Item name="coveragePoint" label="覆盖点">
+                <Input placeholder="可选，用 / 分层" />
               </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                name="abstain_patterns"
-                label="数据不足时的表述（拒答关键词）"
-                tooltip="预期行为选「拒答」时，话术至少包含其中一个；不填则用默认拒答词"
-              >
+              <Form.Item name="tags" label="标签">
                 <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
-            </Col>
-          </Row>
-          <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
-            <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
-          </Form.Item>
-          <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
-            <ExpandableTextArea rows={4} title="编辑预期生成话术" />
-          </Form.Item>
-          <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
-            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-          </Form.Item>
-          <Form.Item name="forbidden" label="禁止出现">
-            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-          </Form.Item>
-          <Form.Item name="source" label="来源">
-            <Input placeholder="可选" />
-          </Form.Item>
+              <Form.Item
+                name="messageTemplate"
+                label="报文 / 模板"
+                rules={[{ required: true, message: '报文不能为空' }]}
+                extra="有 {{占位符}} 时按模板 + 变量渲染（{{custId}} 自动取客户编号）；没有占位符时按完整报文保存，执行器包成 {{body}}。"
+              >
+                <Input.TextArea
+                  rows={6}
+                  spellCheck={false}
+                  placeholder="<REQUEST><user_id>{{custId}}</user_id></REQUEST>"
+                />
+              </Form.Item>
+              <Form.Item
+                name="vars"
+                label="变量（JSON 对象，值均为字符串）"
+                extra='例如 {"custId":"C001"}'
+              >
+                <Input.TextArea rows={4} spellCheck={false} placeholder='{"custId":"C001"}' />
+              </Form.Item>
+              <Form.Item name="sqls" label="埋数 SQL（每行一条，可空）">
+                <Input.TextArea
+                  rows={4}
+                  spellCheck={false}
+                  placeholder={'DELETE FROM t WHERE k = 1\nINSERT INTO t (k) VALUES (1)'}
+                />
+              </Form.Item>
+              <Form.Item
+                name="assertions"
+                label="检查点（JSON 数组，可空）"
+                extra='例如 [{"path":"//result_code","op":"eq","value":"0000","desc":"返回码成功"}]'
+              >
+                <Input.TextArea rows={5} spellCheck={false} placeholder="[]" />
+              </Form.Item>
+              <Form.Item name="expectedScript" label="期望话术（可选，用于对比 / 人工判定）">
+                <ExpandableTextArea rows={4} title="编辑期望话术" />
+              </Form.Item>
+              <Typography.Text type="secondary">
+                P8 用例保存后，运行时会调用 PI 发起交易，并按「配置 → 话术查询」里的 SQL
+                轮询被测库获取实际话术。
+              </Typography.Text>
+            </>
+          ) : (
+            <>
+              <Form.Item name="title" label="标题">
+                <Input placeholder="可选" />
+              </Form.Item>
+              <Form.Item name="tags" label="标签">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+              </Form.Item>
+              <Form.Item
+                name="query"
+                label="输入（query）"
+                rules={[{ required: true, message: '输入不能为空' }]}
+              >
+                <Input.TextArea rows={3} />
+              </Form.Item>
 
-          <Form.Item name="advanced" label="高级字段（JSON，未在表单中的字段原样保留）">
-            <Input.TextArea rows={4} placeholder='{"expected_code":"OK"}' />
+              <Form.Item
+                name="expected_tool"
+                label="预期工具"
+                tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
+              >
+                <Select
+                  mode="tags"
+                  maxCount={1}
+                  options={TOOL_OPTIONS}
+                  placeholder="选择或输入工具名；选「无」不做工具调用评测"
+                />
+              </Form.Item>
+              {toolEnabled ? (
+                <Form.Item name="expected_tool_args" label="工具参数（JSON）">
+                  <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
+                </Form.Item>
+              ) : null}
+              <Row gutter={16}>
+                <Col span={12}>
+                  <Form.Item
+                    name="expected_behavior"
+                    label="预期行为"
+                    tooltip="「拒答」检查话术是否包含拒答关键词；「追问澄清」检查话术里是否有追问"
+                  >
+                    <Select options={BEHAVIOR_OPTIONS} placeholder="默认正常回答" />
+                  </Form.Item>
+                </Col>
+                <Col span={12}>
+                  <Form.Item
+                    name="abstain_patterns"
+                    label="数据不足时的表述（拒答关键词）"
+                    tooltip="预期行为选「拒答」时，话术至少包含其中一个；不填则用默认拒答词"
+                  >
+                    <Select
+                      mode="tags"
+                      tokenSeparators={[',', '，']}
+                      placeholder="回车或逗号分隔"
+                    />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
+                <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
+              </Form.Item>
+              <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
+                <ExpandableTextArea rows={4} title="编辑预期生成话术" />
+              </Form.Item>
+              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+              </Form.Item>
+              <Form.Item name="forbidden" label="禁止出现">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+              </Form.Item>
+              <Form.Item name="source" label="来源">
+                <Input placeholder="可选" />
+              </Form.Item>
+
+              <Form.Item name="advanced" label="高级字段（JSON，未在表单中的字段原样保留）">
+                <Input.TextArea rows={4} placeholder='{"expected_code":"OK"}' />
+              </Form.Item>
+              <Typography.Text type="secondary">
+                保存后立即生效：下一次运行使用新用例；已完成的运行与基线是快照，不受影响。
+              </Typography.Text>
+            </>
+          )}
+        </Form>
+      </Modal>
+
+      <Modal
+        title="新建评测集"
+        open={setEditorOpen}
+        onCancel={() => {
+          setSetEditorOpen(false);
+          caseSetForm.resetFields();
+        }}
+        onOk={() => caseSetForm.submit()}
+        confirmLoading={createCaseSet.isPending}
+        okText="创建"
+        width={520}
+      >
+        <Form
+          form={caseSetForm}
+          layout="vertical"
+          initialValues={{ kind: 'p8', description: '' }}
+          onFinish={(values) => createCaseSet.mutate(values)}
+        >
+          <Form.Item
+            name="name"
+            label="名称"
+            rules={[{ required: true, message: '请输入评测集名称' }]}
+          >
+            <Input placeholder="例如 额度准入回归" />
+          </Form.Item>
+          <Form.Item name="kind" label="类型" rules={[{ required: true }]}>
+            <Select options={[{ value: 'p8', label: 'P8 接口测试（非对话）' }]} disabled />
+          </Form.Item>
+          <Form.Item name="description" label="说明">
+            <Input.TextArea rows={3} placeholder="可选" />
           </Form.Item>
           <Typography.Text type="secondary">
-            保存后立即生效：下一次运行使用新用例；已完成的运行与基线是快照，不受影响。
+            评测集是用例与运行的归属；P8 评测集需要选择 P8 类型的 Agent 才能发起运行。
           </Typography.Text>
         </Form>
       </Modal>

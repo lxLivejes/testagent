@@ -37,12 +37,26 @@ export interface CaseTrendRow {
   analysis: unknown;
 }
 
+export interface TrendRow {
+  id: string;
+  seq: number;
+  type: string;
+  status: string;
+  created_at: Date;
+  analysis: unknown;
+}
+
 function num(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null;
+}
+
+/** 逐轮分数数组：保留 null（该轮未产生分数），非数组视为历史数据缺失 */
+function scores(value: unknown): Array<number | null> | undefined {
+  return Array.isArray(value) ? value.map((item) => num(item)) : undefined;
 }
 
 /** runs.analysis 是 jsonb，历史行的字段可能缺失，读取时统一做结构校验 */
@@ -70,7 +84,13 @@ function readStat(value: unknown): { stat: RunCaseStat; result: TrendCaseResult 
       flaky: raw.flaky === true,
       runs: num(raw.runs) ?? 1,
     },
-    result: { score, passRate, passK: raw.passK === true, flaky: raw.flaky === true },
+    result: {
+      score,
+      passRate,
+      passK: raw.passK === true,
+      flaky: raw.flaky === true,
+      attemptScores: scores(raw.attemptScores),
+    },
   };
 }
 
@@ -92,6 +112,11 @@ export async function listTrendPoints(
 
   const rows = await base.orderBy('created_at', 'asc').limit(MAX_POINTS).execute();
 
+  return { points: buildTrendPoints(rows) };
+}
+
+/** 纯映射，便于单测；逐轮分数缺失的历史运行退回整体均分 */
+export function buildTrendPoints(rows: TrendRow[]): TrendPoint[] {
   const points: TrendPoint[] = [];
   for (const row of rows) {
     const analysis = asSnapshot(row.analysis);
@@ -113,10 +138,10 @@ export async function listTrendPoints(
       flakyCases: num(analysis.flakyCases) ?? 0,
       errorRate: num(analysis.errorRate),
       weightedPassKRate: num(analysis.weightedPassKRate),
+      roundScores: scores(analysis.roundScores),
     });
   }
-
-  return { points };
+  return points;
 }
 
 /**

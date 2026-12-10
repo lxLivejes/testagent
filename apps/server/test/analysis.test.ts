@@ -89,6 +89,23 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.summary.citationAccuracy).toBe(1);
   });
 
+  it('repeat 运行按轮次聚合质量分，供趋势图一轮一点', () => {
+    const result = wrap([
+      makeRow({ id: 'col-1', metrics: { facts: 1 } }),
+      makeRow({ id: 'col-1', metrics: { facts: 0.5 } }),
+      makeRow({ id: 'col-2', metrics: { facts: 0 } }),
+      makeRow({ id: 'col-2', metrics: { facts: 1 } }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    // 每轮 = 各用例该轮分数均值；整体分仍是各用例平均分的均值
+    expect(analysis.cases[0]?.attempts.map((attempt) => attempt.score)).toEqual([100, 50]);
+    expect(analysis.cases[1]?.attempts.map((attempt) => attempt.score)).toEqual([0, 100]);
+    expect(analysis.summary.roundScores).toEqual([50, 75]);
+    expect(analysis.summary.score).toBe(62.5);
+  });
+
   it('提取预期话术与每次运行的实际话术，供并排对比', () => {
     const result = wrap([
       makeRow({

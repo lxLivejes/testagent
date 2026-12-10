@@ -5,14 +5,21 @@ import type {
   BaselineSnapshot,
   CaseInput,
   CaseItem,
+  CaseSet,
+  CreateCaseSetInput,
   CreateRunInput,
+  UpdateCaseSetInput,
   HealthResponse,
   JudgePromptSettings,
   JudgePromptSettingsInput,
   MetaResponse,
   Paginated,
+  P8RunResultView,
+  PiEnvironmentList,
   Run,
   RunAnalysisResponse,
+  ScriptQuerySettings,
+  ScriptQuerySettingsInput,
   SetRunVerdictInput,
   TrendCasesResponse,
   TrendResponse,
@@ -49,6 +56,8 @@ async function requestText(path: string): Promise<string> {
 export const api = {
   health: () => request<HealthResponse>('/api/health'),
   meta: () => request<MetaResponse>('/api/meta'),
+  piEnvironments: (params: { refresh?: boolean } = {}) =>
+    request<PiEnvironmentList>(`/api/pi/environments${params.refresh ? '?refresh=1' : ''}`),
   trends: (params: { days?: number; type?: string } = {}) => {
     const query = new URLSearchParams();
     if (params.days) query.set('days', String(params.days));
@@ -74,6 +83,7 @@ export const api = {
   runConfig: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/config`),
   runAnalysis: (id: string) =>
     request<RunAnalysisResponse>(`/api/runs/${encodeURIComponent(id)}/analysis`),
+  runResult: (id: string) => request<P8RunResultView>(`/api/runs/${encodeURIComponent(id)}/result`),
   setRunVerdict: (id: string, input: SetRunVerdictInput) =>
     request<SetRunVerdictInput>(`/api/runs/${encodeURIComponent(id)}/verdicts`, {
       method: 'PUT',
@@ -109,6 +119,26 @@ export const api = {
     }),
   resetJudgeSettings: () =>
     request<JudgePromptSettings>('/api/settings/judge', { method: 'DELETE' }),
+
+  scriptQuerySettings: () => request<ScriptQuerySettings>('/api/settings/script-query'),
+  saveScriptQuerySettings: (input: ScriptQuerySettingsInput) =>
+    request<ScriptQuerySettings>('/api/settings/script-query', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetScriptQuerySettings: () =>
+    request<ScriptQuerySettings>('/api/settings/script-query', { method: 'DELETE' }),
+
+  caseSets: () => request<CaseSet[]>('/api/case-sets'),
+  createCaseSet: (input: CreateCaseSetInput) =>
+    request<CaseSet>('/api/case-sets', { method: 'POST', body: JSON.stringify(input) }),
+  updateCaseSet: (id: string, input: UpdateCaseSetInput) =>
+    request<CaseSet>(`/api/case-sets/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  deleteCaseSet: (id: string) =>
+    request<{ id: string }>(`/api/case-sets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   cases: (params: { page?: number; pageSize?: number; suite?: string } = {}) => {
     const query = new URLSearchParams();

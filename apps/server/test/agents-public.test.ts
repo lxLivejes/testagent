@@ -48,4 +48,49 @@ describe('Agent 类型校验', () => {
       /Base URL/,
     );
   });
+
+  it('P8 Agent 必须选择 PI 执行环境，并带默认轮询参数', () => {
+    expect(() => AgentInputSchema.parse({ name: 'P8 Agent', config: { kind: 'p8' } })).toThrow(
+      /执行环境/,
+    );
+
+    const input = AgentInputSchema.parse({
+      name: 'P8 Agent',
+      config: { kind: 'p8', p8: { envCode: 'SIT' } },
+    });
+    expect(input.config.kind).toBe('p8');
+    expect(input.config.p8).toEqual({
+      envCode: 'SIT',
+      verify: { intervalMs: 10_000, timeoutMs: 600_000 },
+    });
+  });
+
+  it('P8 Agent 可单独配置话术环境，留空表示为 undefined', () => {
+    const withScript = AgentInputSchema.parse({
+      name: 'P8 Agent',
+      config: { kind: 'p8', p8: { envCode: 'SIT', scriptEnvCode: 'SCRIPT' } },
+    });
+    expect(withScript.config.p8?.scriptEnvCode).toBe('SCRIPT');
+
+    const fallback = AgentInputSchema.parse({
+      name: 'P8 Agent',
+      config: { kind: 'p8', p8: { envCode: 'SIT', scriptEnvCode: '   ' } },
+    });
+    expect(fallback.config.p8?.scriptEnvCode).toBeUndefined();
+  });
+
+  it('P8 Agent 对外映射保留 kind/envCode，不回显任何连接信息', () => {
+    const row = {
+      id: 'agent-p8',
+      name: 'P8 Agent',
+      config: { kind: 'p8', p8: { envCode: 'SIT' }, auth: { type: 'none' } },
+      created_at: new Date('2026-01-01T00:00:00Z'),
+      updated_at: new Date('2026-01-01T00:00:00Z'),
+    };
+    const pub = toPublicAgent(row as Parameters<typeof toPublicAgent>[0]);
+    expect(pub.config.kind).toBe('p8');
+    expect(pub.config.p8?.envCode).toBe('SIT');
+    expect(pub.hasPassword).toBe(false);
+    expect(pub.hasToken).toBe(false);
+  });
 });

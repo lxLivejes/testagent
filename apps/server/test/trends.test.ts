@@ -1,8 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { buildCaseTrend, type CaseTrendRow } from '../src/modules/trends/service.js';
+import {
+  buildCaseTrend,
+  buildTrendPoints,
+  type CaseTrendRow,
+  type TrendRow,
+} from '../src/modules/trends/service.js';
 
 function row(id: string, createdAt: string, analysis: unknown): CaseTrendRow {
   return { id, seq: 1, status: 'succeeded', created_at: new Date(createdAt), analysis };
+}
+
+function trendRow(id: string, seq: number, createdAt: string, analysis: unknown): TrendRow {
+  return {
+    id,
+    seq,
+    type: 'collection-agent',
+    status: 'succeeded',
+    created_at: new Date(createdAt),
+    analysis,
+  };
 }
 
 describe('用例维度趋势映射', () => {
@@ -22,6 +38,7 @@ describe('用例维度趋势映射', () => {
             passK: false,
             flaky: true,
             runs: 2,
+            attemptScores: [30, 50],
           },
           {
             id: 'col-1',
@@ -63,6 +80,10 @@ describe('用例维度趋势映射', () => {
     });
     // 部分运行未跑到的用例不能补成失败点
     expect(result.points[1]?.results['col-1']).toBeUndefined();
+    // 逐轮分数原样透传，供前端一轮一点
+    expect(result.points[0]?.results['col-2']?.attemptScores).toEqual([30, 50]);
+    // 历史运行没有逐轮分数
+    expect(result.points[1]?.results['col-2']?.attemptScores).toBeUndefined();
   });
 
   it('跳过无逐用例摘要的历史运行与畸形条目', () => {
@@ -75,7 +96,11 @@ describe('用例维度趋势映射', () => {
         }),
         row('bad', '2026-01-02T00:00:00Z', {
           suite: 'collection-agent',
-          caseStats: [null, { description: '缺 id' }, { id: 'ok', passK: true, passRate: 0.5 }],
+          caseStats: [
+            null,
+            { description: '缺 id' },
+            { id: 'ok', passK: true, passRate: 0.5, attemptScores: [null, 'x', 80] },
+          ],
         }),
       ],
       'collection-agent',
@@ -88,6 +113,28 @@ describe('用例维度趋势映射', () => {
       passRate: 0.5,
       passK: true,
       flaky: false,
+      // 非数字轮次按 null 保留，不丢轮次位置
+      attemptScores: [null, null, 80],
     });
+  });
+});
+
+describe('总览趋势映射', () => {
+  it('透传逐轮质量分，历史运行缺字段时为 undefined', () => {
+    const points = buildTrendPoints([
+      trendRow('run-1', 1, '2026-01-01T00:00:00Z', {
+        suite: 'collection-agent',
+        score: 80,
+        roundScores: [90, 70],
+      }),
+      trendRow('run-0', 2, '2026-01-02T00:00:00Z', {
+        suite: 'collection-agent',
+        score: 80,
+      }),
+    ]);
+
+    expect(points[0]?.roundScores).toEqual([90, 70]);
+    // 历史运行没有逐轮数据，前端退回整体均分
+    expect(points[1]?.roundScores).toBeUndefined();
   });
 });

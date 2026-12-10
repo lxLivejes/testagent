@@ -28,12 +28,29 @@ interface AgentFormValues {
   password?: string;
   token?: string;
   format: 'sse' | 'json' | 'agui';
+  /** kind=p8：PI 执行环境编码 */
+  envCode?: string;
+  /** kind=p8：话术环境编码；留空回退到 envCode */
+  scriptEnvCode?: string;
 }
 
 function toPayload(values: AgentFormValues): AgentInput {
   // 单轮 LLM 的配置项待定，先只记录类型；对话 API 沿用现有连接参数
   if (values.kind === 'llm') {
     return { name: values.name, config: { kind: 'llm' } };
+  }
+  if (values.kind === 'p8') {
+    const scriptEnvCode = values.scriptEnvCode?.trim();
+    return {
+      name: values.name,
+      config: {
+        kind: 'p8',
+        p8: {
+          envCode: values.envCode ?? '',
+          ...(scriptEnvCode ? { scriptEnvCode } : {}),
+        },
+      },
+    };
   }
   return {
     name: values.name,
@@ -65,6 +82,21 @@ export default function AgentConfigPanel() {
 
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
 
+  // 只有 P8 类型 + 弹窗打开时才拉环境列表，避免每次进配置页都依赖 PI
+  const environments = useQuery({
+    queryKey: ['pi-environments'],
+    queryFn: () => api.piEnvironments(),
+    enabled: open && agentKind === 'p8',
+    retry: false,
+  });
+
+  const refreshEnvironments = (): void => {
+    void queryClient.fetchQuery({
+      queryKey: ['pi-environments'],
+      queryFn: () => api.piEnvironments({ refresh: true }),
+    });
+  };
+
   useEffect(() => {
     if (!open) return;
     if (editing) {
@@ -80,6 +112,8 @@ export default function AgentConfigPanel() {
         password: '',
         token: '',
         format: editing.config.response.format,
+        envCode: editing.config.p8?.envCode,
+        scriptEnvCode: editing.config.p8?.scriptEnvCode,
       });
     } else {
       form.resetFields();
@@ -120,13 +154,27 @@ export default function AgentConfigPanel() {
     { title: '名称', dataIndex: 'name' },
     {
       title: '类型',
-      width: 110,
-      render: (_, row) => (row.config.kind === 'llm' ? '单轮 LLM' : '对话 API'),
+      width: 130,
+      render: (_, row) =>
+        row.config.kind === 'p8'
+          ? 'P8 接口测试'
+          : row.config.kind === 'llm'
+            ? '单轮 LLM'
+            : '对话 API',
     },
-    { title: 'Base URL', render: (_, row) => row.config.baseUrl || '-' },
+    {
+      title: '连接 / 环境',
+      render: (_, row) =>
+        row.config.kind === 'p8'
+          ? `执行 ${row.config.p8?.envCode ?? '-'}${
+              row.config.p8?.scriptEnvCode ? ` / 话术 ${row.config.p8.scriptEnvCode}` : ''
+            }`
+          : row.config.baseUrl || '-',
+    },
     {
       title: '鉴权',
       render: (_, row) => {
+        if (row.config.kind === 'p8') return '-';
         const saved = [row.hasPassword ? '已存密码' : '', row.hasToken ? '已存 Token' : ''].filter(
           Boolean,
         );
@@ -209,10 +257,69 @@ export default function AgentConfigPanel() {
               options={[
                 { value: 'chat', label: '对话 API' },
                 { value: 'llm', label: '单轮 LLM（配置待定）' },
+                { value: 'p8', label: 'P8 接口测试（非对话）' },
               ]}
             />
           </Form.Item>
-          {agentKind === 'chat' ? (
+          {agentKind === 'p8' ? (
+            <>
+              <Form.Item
+                name="envCode"
+                label="执行环境"
+                rules={[{ required: true, message: '请选择执行环境' }]}
+                extra="环境来自 PI 的「配置管理 → 环境配置」；被测库也由该环境提供。"
+              >
+                <Select
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="选择 PI 环境"
+                  loading={environments.isLoading}
+                  options={(environments.data?.items ?? []).map((item) => ({
+                    value: item.code,
+                    label: `${item.code} · ${item.name}${
+                      item.targetDbType ? `（${item.targetDbType}）` : '（未配被测库）'
+                    }`,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item
+                name="scriptEnvCode"
+                label="话术环境（可选）"
+                extra="param-query 查话术使用；留空则与执行环境相同。"
+              >
+                <Select
+                  allowClear
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="未配置时使用执行环境"
+                  loading={environments.isLoading}
+                  options={(environments.data?.items ?? []).map((item) => ({
+                    value: item.code,
+                    label: `${item.code} · ${item.name}${
+                      item.targetDbType ? `（${item.targetDbType}）` : '（未配被测库）'
+                    }`,
+                  }))}
+                />
+              </Form.Item>
+              {environments.isError ? (
+                <Typography.Paragraph type="danger">
+                  加载环境失败：{environments.error.message}
+                  <Button
+                    type="link"
+                    size="small"
+                    loading={environments.isFetching}
+                    onClick={refreshEnvironments}
+                  >
+                    重试
+                  </Button>
+                </Typography.Paragraph>
+              ) : null}
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+                P8 接口测试（非对话）：运行时不调用对话 API，而是向 PI
+                发起交易请求，并轮询被测库获取话术。
+              </Typography.Paragraph>
+            </>
+          ) : agentKind === 'chat' ? (
             <>
               <Form.Item
                 name="baseUrl"

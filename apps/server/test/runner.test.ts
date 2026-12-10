@@ -149,6 +149,47 @@ describe('Promptfoo Runner', () => {
     expect(logWrite).toBeDefined();
   });
 
+  it('按轮次落库逐轮分数，供趋势图一轮一点', async () => {
+    const roundRow = (facts: number) => ({
+      success: true,
+      latencyMs: 100,
+      testCase: {
+        description: 'col-1',
+        metadata: { id: 'col-1', suite: 'collection-agent', severity: 'P0' },
+        vars: {},
+      },
+      response: { output: '话术正文', metadata: {} },
+      gradingResult: {
+        pass: true,
+        score: facts,
+        componentResults: [
+          { pass: facts >= 1, score: facts, assertion: { type: 'javascript', metric: 'facts' } },
+        ],
+      },
+    });
+    process.env.FAKE_PROMPTFOO_RESULT = JSON.stringify({
+      summary: { total: 2, passed: 2, failed: 0, errors: 0, passRate: 1 },
+      stats: { successes: 2, failures: 0, errors: 0 },
+      results: [roundRow(1), roundRow(0)],
+    });
+
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-rounds'));
+    runner.submit('run-rounds');
+    expect(await waitForStatus(db, 'run-rounds')).toBe('succeeded');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-rounds')
+      .executeTakeFirst();
+    expect(finished?.analysis).toMatchObject({
+      roundScores: [100, 0],
+      caseStats: [{ id: 'col-1', attemptScores: [100, 0] }],
+    });
+  });
+
   it('运行开始时把已保存的 judge 提示词注入子进程', async () => {
     const prompt = '自定义 judge 规则';
     const { db, store } = makeStore();

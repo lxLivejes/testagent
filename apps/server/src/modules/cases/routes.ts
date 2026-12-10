@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { ok } from '../../http.js';
-import { validateSuite } from '../runs/config.js';
+import { assertCaseSetExists } from '../case-sets/service.js';
 import { createCase, deleteCase, listCases, updateCase } from './service.js';
 
 const ListQuerySchema = PaginationQuerySchema.extend({
@@ -29,19 +29,21 @@ export function registerCaseRoutes(app: FastifyInstance): void {
 
   app.post('/api/cases', async (request, reply) => {
     const input = CreateSchema.parse(request.body);
-    validateSuite(input.suite);
-    const created = await createCase(app.db, input);
+    const set = await assertCaseSetExists(app.db, input.suite);
+    const created = await createCase(app.db, input, set.kind);
     return reply.code(201).send(ok(created));
   });
 
   app.put('/api/cases/:suite/:id', async (request) => {
     const params = ParamsSchema.parse(request.params);
     const input = UpdateSchema.parse(request.body);
-    return ok(await updateCase(app.db, params.suite, params.id, input));
+    const set = await assertCaseSetExists(app.db, params.suite);
+    return ok(await updateCase(app.db, params.suite, params.id, input, set.kind));
   });
 
   app.delete('/api/cases/:suite/:id', async (request) => {
     const params = ParamsSchema.parse(request.params);
+    await assertCaseSetExists(app.db, params.suite);
     return ok(await deleteCase(app.db, params.suite, params.id));
   });
 }

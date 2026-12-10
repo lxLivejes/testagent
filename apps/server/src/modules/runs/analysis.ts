@@ -227,6 +227,8 @@ export interface AnalysisResult {
     avgScore: number | null;
     qualityScore: number | null;
     score: number | null;
+    /** 逐轮质量分（各用例该轮分数均值 ×100），供趋势图一轮一点 */
+    roundScores: Array<number | null>;
     factErrorRate: number | null;
     citationAccuracy: number | null;
     tokens: number;
@@ -568,6 +570,15 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
   });
 
   const qualityScore = mean(scoredCases);
+  // 逐轮质量分：同一轮序号在各用例上的分数均值；未产生分数的轮记 null
+  const roundCount = cases.reduce((max, item) => Math.max(max, item.attempts.length), 0);
+  const roundScores: Array<number | null> = [];
+  for (let index = 0; index < roundCount; index += 1) {
+    const values = cases
+      .map((item) => item.attempts[index]?.score ?? null)
+      .filter((value): value is number => value !== null);
+    roundScores.push(round(mean(values)));
+  }
   const factMetric = suite === 'collection' ? 'match' : 'facts';
   const factAvg = byMetric[factMetric];
   const factErrorRate = factAvg === null || factAvg === undefined ? null : 1 - factAvg;
@@ -636,6 +647,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       avgScore: mean(scores),
       qualityScore,
       score: qualityScore === null ? null : round(qualityScore * 100),
+      roundScores,
       factErrorRate,
       citationAccuracy,
       tokens,

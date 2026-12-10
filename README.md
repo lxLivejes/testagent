@@ -78,6 +78,37 @@ judge 的系统提示词可在页面「配置 → 提示词配置」修改，存
 运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
 该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
 
+### TestAgent-PI 接入（P8 接口测试）
+
+P8 Agent 的环境列表来自 TestAgent-PI；执行走 PI 的 `POST /api/p8-exec`（批量接口传单条 case），
+话术轮询走 `POST /api/param-query`。这两个接口在 PI 侧免鉴权；只有环境列表 `GET /api/envs` 需要登录态。
+
+```bash
+PI_API_BASE_URL=http://172.24.16.1:8000
+# 专用服务账号：需加入要展示/执行的团队。不要用人账号，PI 同渠道再登录会踢掉网页会话
+PI_API_USERNAME=
+PI_API_PASSWORD=
+# 可选：静态 token 优先于账号密码；仍受 PI 会话有效性约束
+# PI_API_TOKEN=
+PI_HTTP_TIMEOUT_MS=10000
+PI_P8_TIMEOUT_MS=90000
+PI_ENV_CACHE_TTL_MS=60000
+```
+
+多实例部署时不要共用同一个账号的网页渠道（PI 同渠道再登录会踢掉旧会话）；优先使用 `PI_API_TOKEN` 或 PI 后续提供的服务 token。
+
+配置步骤：
+
+1. 在「配置 → Agent 配置」新建类型为「P8 接口测试」的 Agent，选择 PI 执行环境；如果话术库在另一个环境，再选「话术环境」，留空则与执行环境相同。两个环境都需配被测库。
+2. 在「评测集」新建 P8 评测集，录入 P8 用例（客户编号、交易码、报文模板 + 变量、埋数 SQL、检查点、期望话术）。
+3. 在「配置 → 话术查询」保存 SQL，例如
+   `select script_content from t_collection_call where cust_id = ${custId}`。仅支持 `select 单列 from 单表 where ... = ${custId}`，可追加 `and 列 = 值`；不支持 `order by / limit / join / 注释 / 分号`。
+4. 发起运行时可填「PI 操作人」（报告归属与团队作用域；留空用服务端默认执行人）。
+
+运行时每条用例调用一次 PI 批量接口（用 Agent 的**执行环境**）；请求发出后每 10 秒查一次话术 SQL（用 Agent 的**话术环境**，未配置则回退执行环境），最多 10 分钟。
+取不到话术（超时或连续 3 次查询失败）该用例记 `ERROR`；PI 未写检查点的用例记 `SKIP`（未判定），
+不进通过率分母。取到的话术写入 `actualScript`，用于运行详情、人工判定与趋势。
+
 ### 容器模式
 
 ```bash
@@ -123,9 +154,14 @@ WEB_DIST=apps/web/dist npm start
 ```http
 GET    /api/health
 GET    /api/meta
+GET    /api/pi/environments      PI 环境目录（仅 p8_exec / enabled；不含 targetDb 凭据）
+GET    /api/case-sets            评测集列表
+POST   /api/case-sets            { name, kind: p8, description? }
+PUT    /api/case-sets/:id        { name?, description? }
+DELETE /api/case-sets/:id        集合下有用例/运行时拒绝删除
 GET    /api/runs?page=&pageSize=&type=&status=
-POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds? }
-        type=collection-agent 时 agentId 必填（需 AG-UI Agent）
+POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds?, operator? }
+        type 是评测集 id；collection-agent 需 AG-UI Agent，P8 评测集需 P8 Agent
 GET    /api/runs/:id
 POST   /api/runs/:id/cancel
 GET    /api/runs/:id/log?tail=2000
@@ -153,6 +189,9 @@ DELETE /api/baselines/:type
 GET    /api/settings/judge          当前生效的 LLM judge 提示词（未保存时返回内置默认）
 PUT    /api/settings/judge          { systemPrompt } 保存自定义提示词
 DELETE /api/settings/judge          恢复内置默认提示词
+GET    /api/settings/script-query   P8 话术查询 SQL（未配置时 sql 为空）
+PUT    /api/settings/script-query   { sql } 保存；仅支持 select 单列 from 单表 where ... = ${custId}
+DELETE /api/settings/script-query   清除话术查询 SQL
 
 GET    /api/trends?days=30&type=  趋势点（运行完成时的分析摘要）
 GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例摘要，最多 200 次运行）
@@ -165,7 +204,10 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **元数据、日志、结果都在 PG**：`agents / runs / cases / baselines / run_results / run_configs / run_logs / app_settings`。单次结果只有几百 KB，暂不拆对象存储。
 - **配置页**：Agent 连接/鉴权配置与 LLM judge 提示词统一放在「配置」页；提示词存 `app_settings`，未保存时使用内置默认值，删除即恢复默认。
 - **Agent 密钥**：密码/token 存在 `agents.config`，列表接口只返回 `hasPassword / hasToken`；编辑时留空表示沿用。
-- **Agent 类型**：`config.kind = chat`（对话 API，现有评测链路）或 `llm`（单轮 LLM，配置项待定，仅记录类型，暂不参与评测）。未设置 `kind` 的历史配置按 `chat` 处理。
+- **Agent 类型**：`config.kind = chat`（对话 API，现有评测链路）、`llm`（单轮 LLM，配置项待定，仅记录类型，暂不参与评测）或 `p8`（P8 接口测试，非对话）。P8 绑定执行环境 `p8.envCode`（p8-exec 发报文/埋数）与可选的话术环境 `p8.scriptEnvCode`（param-query 查话术；留空回退执行环境）。未设置 `kind` 的历史配置按 `chat` 处理。P8 Agent 的环境在保存时校验 PI 环境列表，环境不存在/停用直接 400；PI 不可用返回 503。
+- **评测集**：`case_sets(id, name, kind, description)`，`kind = promptfoo | p8`；`cases.suite = case_sets.id`，`runs.type = case_sets.id`。迁移 007 预置 `collection-agent`，历史数据口径不变；`runs.executor = promptfoo | p8 | demo` 决定执行器。新建对话评测集暂被拒绝（执行配置目前只认内置 collection-agent），P8 评测集可自由新建。
+- **P8 执行**：`runs.executor = p8` 时 Runner 逐条调用 PI `POST /api/p8-exec`（`cases` 只放 1 条，报文模板为 `{{body}}` + vars），映射 `PASSED / FAILED / SKIP / ERROR`；结果同时组装成与 Promptfoo 同构的 analysis 行，复用趋势、基线与人工判定。请求已发出才轮询话术；`SKIP` 不进分析。PI 调用超时/参数错误不重试（非幂等），整轮记 failed。
+- **话术轮询**：业务系统异步写库后，按「配置 → 话术查询」的 SQL 调 PI `/api/param-query`（免鉴权），每 10 秒一次、最多 10 分钟；连续 3 次查询失败直接收口。话术写入 `actualScript`；超时/查询失败该用例记 `ERROR`。SQL 只支持受限的 `select 单列 from 单表 where ... = ${custId}`，保存时即校验。
 - **队列**：当前是单进程内存队列 + Demo 执行器，同一时间只跑一个；服务重启会把未完成的运行标为 `interrupted`。
 - **日志批写**：`RunLogWriter` 满 20 条或 5 秒 flush，flush 串行，结束时 `close()` 写剩余，避免大字段 O(n²) 重写。
 - **鉴权**：除健康检查外的 API 注册在带 `preHandler` 鉴权的 scope 内，新路由自动受保护。
@@ -175,18 +217,17 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。得分明细里未参与评分的维度（如选择「无」时的 tool）在「计入总分」列显示「不涉及」。同时返回每条用例的预期话术与每次运行的实际话术（从 `response.output` 提取 `【话术正文】…【话术正文结束】`，旧运行回退到 cases 表的 `expected_script`），前端提供并排 diff。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **人工判定**：是否通过由人按每次执行判定（`run_case_verdicts`，主键 `run_id + case_id + run_index`，迁移 004），`PUT /api/runs/:id/verdicts` 设置或清除；未判定的执行不计入通过率与通过/失败汇总。断言 passK、通过率、flaky 仍作为自动参考展示，运行状态只表示执行结果。趋势只使用质量分，不接入人工判定。
 - **运行编号**：`runs.seq` 由 `run_counters` 在创建运行的事务内分配，全局递增；页面展示为 `RUN0000001`，运行 ID（UUID）只用于接口寻址，不再出现在列表/详情标题里。历史运行在迁移时按创建时间回填编号。
-- **逐次执行明细**：`repeat > 1` 时，运行详情不再展示用例聚合行，直接按次平铺每次执行的结果、本次得分、实际输出、原因与人工判定；展开某次可看该次的维度分。单次执行仍显示用例行；用例级 `passK / 通过率 / 质量分` 仍按多次合并计算，基线与趋势口径不变。
+- **逐次执行明细**：`repeat > 1` 时，运行详情不再展示用例聚合行，直接按次平铺每次执行的结果、本次得分、实际输出、原因与人工判定；展开某次可看该次的维度分。单次执行仍显示用例行；用例级 `passK / 通过率 / 质量分` 仍按多次合并计算，基线口径不变，趋势按逐轮分数展开。
 - **基线**：`POST /api/runs/:id/baseline` 用完整 suite 运行的结果生成快照（`baselines.type = suite`），重复设置覆盖；部分用例运行不能设基线。`GET/DELETE /api/baselines/:type` 读取/删除。
-- **趋势**：运行完成时把分析摘要（含逐用例 `caseStats`、`partial`、`caseSetHash`）写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json。侧边栏不再单列趋势入口，统一从评测集某条用例的「趋势」进入，固定展示该用例的质量分走势；直接访问 `/trends`（不带 `case` 参数）保留 suite 总览与热力图，部分用例运行用菱形标记，避免与整 suite 口径混读。
-- **用例趋势**：`GET /api/trends/cases?suite=collection-agent&days=90` 展开各次运行的逐用例摘要，返回用例字典 + 每次运行实际跑到的用例结果；前端以热力图（用例 × 运行）展示，点击行查看单用例折线。历史运行没有逐用例摘要，热力图中显示为空白。
+- **趋势**：运行完成时把分析摘要（含逐用例 `caseStats`、逐轮分数 `roundScores` / `attemptScores`、`partial`、`caseSetHash`）写入 `runs.analysis`（迁移 003），`GET /api/trends` 按时间窗读取，不重算 result.json。一次运行按轮次展开为一轮一点（同一运行的各轮共用运行时间作为横轴，tooltip 标注第几轮）；历史运行没有逐轮分数，退回整体均分一点。侧边栏不再单列趋势入口，统一从评测集某条用例的「趋势」进入，固定展示该用例的质量分走势；直接访问 `/trends`（不带 `case` 参数）保留 suite 总览与热力图，部分用例运行用菱形标记，避免与整 suite 口径混读。
+- **用例趋势**：`GET /api/trends/cases?suite=collection-agent&days=90` 展开各次运行的逐用例摘要，返回用例字典 + 每次运行实际跑到的用例结果（含逐轮 `attemptScores`）；前端以热力图（用例 × 运行，显示该用例均分）展示，点击行查看单用例折线，折线同样一轮一点。历史运行没有逐用例摘要，热力图中显示为空白。
 - **单用例运行**：评测集每行「运行」按钮可发起单用例评测（`caseIds`），选 Agent + 重复次数；单用例运行不能设为基线，在趋势中以菱形标记，并只在该用例的热力图/折线中贡献数据。
 - **Demo 执行器**：`type=demo`（回滚/排障），保留占位执行器，不代表真实评测。
 - **测试**：Vitest 覆盖分页 schema、日志批写、Agent 密钥不回显，以及鉴权/校验/404/健康检查包络、Promptfoo 运行器状态机与运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）。
 
 ## 下一步
 
-1. 接入 Promptfoo 执行器（子进程 + 结果解析），替换 `apps/server/src/runner.ts` 的 Demo 分支。
-2. 多实例/并行执行：把内存队列换成 `pg-boss`（仍只依赖 PG）。
-3. 用例编辑、基线设置/对比、运行趋势与图表（ECharts）。
-4. 登录与权限：接公司 SSO/OIDC。
-5. 补 DB 集成测试与压测；视组织标准决定是否切换 pnpm。
+1. P8 评测完善：整评测集批量提交、P8 用例编辑器结构化、运行详情回链 PI 报告。
+2. 多实例/并行执行：把内存队列换成 `pg-boss`（仍只依赖 PG）；10 分钟轮询会长时间占用单并发队列，优先评估独立 P8 worker。
+3. 登录与权限：接公司 SSO/OIDC；PI 操作人可映射到 TestAgent 用户。
+4. 补 DB 集成测试与压测；视组织标准决定是否切换 pnpm。
