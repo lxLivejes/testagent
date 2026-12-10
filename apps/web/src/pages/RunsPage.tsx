@@ -890,13 +890,6 @@ export default function RunsPage() {
                     设为基线
                   </Button>
                 </Space>
-                <Space wrap>
-                  {Object.entries(analysisData.analysis.quality.byMetric).map(([name, value]) => (
-                    <Tag key={name}>
-                      {name} {formatPassRate(value)}
-                    </Tag>
-                  ))}
-                </Space>
                 {Object.keys(analysisData.analysis.quality.weights).length ? (
                   <Typography.Text type="secondary">
                     权重：
@@ -989,6 +982,7 @@ export default function RunsPage() {
                         {
                           title: '维度',
                           dataIndex: 'name',
+                          width: 220,
                           render: (value: string) => metricLabel(value),
                         },
                         {

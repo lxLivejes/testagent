@@ -41,6 +41,13 @@ a {
   font-size: 12px;
 }
 
+/* 侧栏 110px：收紧菜单项内外边距，让「执行记录」等 4 字标签不被省略号截断 */
+.app-menu.ant-menu-inline .ant-menu-item {
+  width: calc(100% - 8px);
+  margin-inline: 4px;
+  padding-inline: 8px;
+}
+
 .app-header {
   display: flex;
   align-items: center;

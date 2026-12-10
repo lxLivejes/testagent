@@ -140,12 +140,27 @@ export const api = {
   deleteCaseSet: (id: string) =>
     request<{ id: string }>(`/api/case-sets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  cases: (params: { page?: number; pageSize?: number; suite?: string } = {}) => {
+  cases: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      suite?: string;
+      q?: string;
+      tags?: string;
+    } = {},
+  ) => {
     const query = new URLSearchParams();
     if (params.page) query.set('page', String(params.page));
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
     if (params.suite) query.set('suite', params.suite);
+    if (params.q) query.set('q', params.q);
+    if (params.tags) query.set('tags', params.tags);
     return request<Paginated<CaseItem>>(`/api/cases?${query.toString()}`);
+  },
+  caseTags: (params: { suite?: string } = {}) => {
+    const query = new URLSearchParams();
+    if (params.suite) query.set('suite', params.suite);
+    return request<string[]>(`/api/cases/tags?${query.toString()}`);
   },
   createCase: (input: CaseInput) =>
     request<CaseItem>('/api/cases', { method: 'POST', body: JSON.stringify(input) }),
