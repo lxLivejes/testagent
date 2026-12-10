@@ -4,7 +4,7 @@ import type { BaselineDiff, BaselineDiffStatus, RunComparison } from '@testagent
 /**
  * Promptfoo result.json 评分分析（移植自 eval-external/server/analysis.js）。
  *
- * - 维度来自断言 metric（tool / facts / boundary / strategy / reference），按 suite 权重聚合；
+ * - 维度来自断言 metric（tool / facts / boundary / reference），按 suite 权重聚合；
  * - 缺失维度会按实际存在的权重重新归一化，避免 judge 失败时整体判 0；
  * - LLM judge 失败（response.metadata.judge.error）时跳过 reference 维度并记录原因；
  * - 重复执行（--repeat N）按用例合并为 runs / passK / flaky。
@@ -16,7 +16,7 @@ const SEVERITY_WEIGHTS: Record<string, number> = { P0: 5, P1: 3, P2: 1, P3: 1 };
 
 /** 质量维度权重；metric 名称与 config.ts 生成的断言保持一致 */
 export const QUALITY_WEIGHTS: Record<string, Record<string, number>> = {
-  'collection-agent': { strategy: 35, facts: 25, reference: 25, boundary: 10, tool: 5 },
+  'collection-agent': { facts: 25, reference: 25, boundary: 10, tool: 5 },
 };
 
 type Json = Record<string, unknown>;
@@ -530,11 +530,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
   const suite =
     suiteOverride ||
     cases.find((c) => c.suite)?.suite ||
-    (cases.some((c) => c.metrics.evidence || c.metrics.filters)
-      ? 'retrieval'
-      : cases.some((c) => c.metrics.strategy)
-        ? 'collection-agent'
-        : 'answer');
+    (cases.some((c) => c.metrics.evidence || c.metrics.filters) ? 'retrieval' : 'answer');
 
   const weights = QUALITY_WEIGHTS[suite] ?? {};
   const metricNames = new Set<string>();

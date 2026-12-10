@@ -87,7 +87,6 @@ const METRIC_LABELS: Record<string, string> = {
   match: '返回码、模板 ID、客群、渠道、策略、是否回退',
   variables: '天数、金额、违约次数、承诺句是否逐项一致',
   compliance: '话术必须包含的事实/渠道动作，以及脚本长度',
-  strategy: '施压点、还款引导、必须包含、禁止包含是否满足策略配置',
   reference: 'LLM judge 按预期生成话术打分（0–100）',
   evidence: '检索证据',
   filters: '过滤条件',

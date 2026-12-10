@@ -7,7 +7,7 @@ import { validation } from '../../errors.js';
 
 /**
  * 运行配置生成：从数据库用例生成 Promptfoo YAML。
- * - collection-agent：催收话术，确定性断言 tool / facts / boundary（strategy / reference 后续接入）。
+ * - collection-agent：催收话术，确定性断言 tool / facts / boundary / reference。
  *
  * 生成物只含确定性断言，不含任何密钥；Agent 鉴权配置通过子进程 EVAL_AGENT_CONFIG 注入（见 runner.ts）。
  */
@@ -262,49 +262,6 @@ return { pass: true, score: 1, reason: '边界符合' };`,
   };
 }
 
-/** 策略断言：对照 toolResults 里的 context.strategy 与 expected_strategy_code，并检查策略要素覆盖 */
-function strategyAsserter(record: Record<string, unknown>): AssertSpec {
-  const expected = record.expected_strategy_code ? String(record.expected_strategy_code) : '';
-  return {
-    type: 'javascript',
-    metric: 'strategy',
-    value: `const expected = ${JSON.stringify(expected)};
-const res = context.providerResponse || {};
-const meta = res.metadata || {};
-const out = String(res.output ?? context.output ?? '');
-const results = Array.isArray(meta.toolResults) ? meta.toolResults : [];
-const rec = results
-  .map((r) => {
-    let o = r && r.output;
-    if (typeof o === 'string') {
-      try { o = JSON.parse(o); } catch { /* 保持字符串 */ }
-    }
-    return o;
-  })
-  .find((o) => o && o.context && o.context.strategy);
-if (!rec) return { pass: true, score: 0, reason: '没有工具结果 / context.strategy' };
-const s = rec.context.strategy;
-if (expected && s.code !== expected) {
-  return { pass: true, score: 0, reason: '策略 code 不匹配：' + s.code };
-}
-const must = Array.isArray(s.mustInclude) ? s.mustInclude : [];
-const mustNot = Array.isArray(s.mustNotInclude) ? s.mustNotInclude : [];
-const points = Array.isArray(s.pressurePoints) ? s.pressurePoints : [];
-const repay = Array.isArray(s.repaymentStrategy) ? s.repaymentStrategy : [];
-const required = Array.from(new Set([...must, ...points]));
-const missing = required.filter((x) => !out.includes(x));
-const forbidden = mustNot.filter((x) => out.includes(x));
-const coverage = required.length ? (required.length - missing.length) / required.length : 1;
-const repayOk = !repay.length || repay.some((x) => out.includes(x));
-const score = coverage * 0.6 + (forbidden.length ? 0 : 1) * 0.2 + (repayOk ? 1 : 0) * 0.2;
-const parts = [];
-if (missing.length) parts.push('缺：' + missing.join('、'));
-if (forbidden.length) parts.push('禁止词：' + forbidden.join('、'));
-if (!repayOk) parts.push('未体现还款引导');
-return { pass: true, score, reason: parts.length ? parts.join('；') : '策略要素完整' };`,
-  };
-}
-
 /** 参考话术断言：消费 provider 里 LLM judge 的分数；judge 失败时跳过（score=0），分析阶段重新归一化 */
 function referenceAsserter(): AssertSpec {
   return {
@@ -340,7 +297,6 @@ function buildCollectionTest(c: CaseRecord): RenderedTest {
   const facts = Array.isArray(record.expected_facts) ? record.expected_facts : [];
   if (facts.length) asserts.push(factsAsserter(facts));
   asserts.push(boundaryAsserter(record));
-  if (record.expected_strategy_code) asserts.push(strategyAsserter(record));
   if (record.expected_script) asserts.push(referenceAsserter());
 
   return {

@@ -50,6 +50,7 @@ const STRUCTURED_KEYS = new Set([
   'forbidden',
   'expected_tool',
   'expected_tool_args',
+  // 旧字段：策略维度已下线，编辑保存时丢弃
   'expected_strategy_code',
   'expected_facts',
   'expected_script',
@@ -79,7 +80,6 @@ interface CaseFormValues {
   /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
   expected_tool?: string[];
   expected_tool_args?: string;
-  expected_strategy_code?: string;
   expected_facts?: string;
   expected_script?: string;
   expected_behavior?: string;
@@ -132,8 +132,6 @@ function recordToForm(row: CaseItem): CaseFormValues {
     ),
     expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
-    expected_strategy_code:
-      record.expected_strategy_code === undefined ? '' : String(record.expected_strategy_code),
     expected_facts: jsonText(record.expected_facts ?? []),
     expected_script: record.expected_script === undefined ? '' : String(record.expected_script),
     expected_behavior:
@@ -197,10 +195,6 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
     delete record.expected_tool;
     delete record.expected_tool_args;
   }
-
-  const strategy = values.expected_strategy_code?.trim();
-  if (strategy) record.expected_strategy_code = strategy;
-  else delete record.expected_strategy_code;
 
   const script = values.expected_script?.trim();
   if (script) record.expected_script = script;
@@ -587,27 +581,18 @@ export default function CasesPage() {
             <Input.TextArea rows={3} />
           </Form.Item>
 
-          <Row gutter={16}>
-            <Col span={12}>
-              <Form.Item
-                name="expected_tool"
-                label="预期工具"
-                tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
-              >
-                <Select
-                  mode="tags"
-                  maxCount={1}
-                  options={TOOL_OPTIONS}
-                  placeholder="选择或输入工具名；选「无」不做工具调用评测"
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="expected_strategy_code" label="预期策略编码">
-                <Input placeholder="例如 ST_FRAUD_RISK" />
-              </Form.Item>
-            </Col>
-          </Row>
+          <Form.Item
+            name="expected_tool"
+            label="预期工具"
+            tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
+          >
+            <Select
+              mode="tags"
+              maxCount={1}
+              options={TOOL_OPTIONS}
+              placeholder="选择或输入工具名；选「无」不做工具调用评测"
+            />
+          </Form.Item>
           {toolEnabled ? (
             <Form.Item name="expected_tool_args" label="工具参数（JSON）">
               <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />

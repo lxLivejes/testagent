@@ -65,17 +65,17 @@ describe('Promptfoo 结果评分分析', () => {
     const result = wrap([
       makeRow({
         id: 'col-1',
-        metrics: { tool: 1, facts: 0.5, boundary: 1, strategy: 0.8, reference: 0.9 },
+        metrics: { tool: 1, facts: 0.5, boundary: 1, reference: 0.9 },
         metricReasons: { reference: '与期望话术基本一致（90 分）' },
       }),
     ]);
 
     const analysis = analyzePromptfooResult(result, 'collection-agent');
 
-    // (1*5 + 0.5*25 + 1*10 + 0.8*35 + 0.9*25) / 100 = 0.78
-    expect(analysis.summary.score).toBe(78);
+    // (1*5 + 0.5*25 + 1*10 + 0.9*25) / 65 = 0.769 → 76.9
+    expect(analysis.summary.score).toBe(76.9);
     expect(analysis.quality.byMetric.reference).toBeCloseTo(0.9);
-    expect(analysis.cases[0]?.score).toBe(78);
+    expect(analysis.cases[0]?.score).toBe(76.9);
     expect(analysis.cases[0]?.metricReasons.reference).toContain('与期望话术基本一致（90 分）');
     expect(analysis.cases[0]?.passK).toBe(true);
     expect(analysis.summary.passKRate).toBe(1);
@@ -109,7 +109,7 @@ describe('Promptfoo 结果评分分析', () => {
       makeRow({
         id: 'col-1',
         judgeError: 'judge timeout',
-        metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1, reference: 0 },
+        metrics: { tool: 1, facts: 1, boundary: 1, reference: 0 },
       }),
     ]);
 
@@ -122,12 +122,12 @@ describe('Promptfoo 结果评分分析', () => {
 
   it('重复执行合并为 runs / passK / flaky', () => {
     const result = wrap([
-      makeRow({ id: 'col-1', metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1 } }),
+      makeRow({ id: 'col-1', metrics: { tool: 1, facts: 1, boundary: 1 } }),
       makeRow({
         id: 'col-1',
         success: false,
         failureReason: 'facts 缺：逾期天数',
-        metrics: { tool: 1, facts: 0, boundary: 1, strategy: 1 },
+        metrics: { tool: 1, facts: 0, boundary: 1 },
       }),
     ]);
 
@@ -150,13 +150,13 @@ describe('Promptfoo 结果评分分析', () => {
     const result = wrap([
       makeRow({
         id: 'col-1',
-        metrics: { tool: 1, facts: 1, boundary: 1, strategy: 1, reference: 1 },
+        metrics: { tool: 1, facts: 1, boundary: 1, reference: 1 },
       }),
       makeRow({
         id: 'col-1',
         success: false,
         failureReason: 'facts 缺：逾期天数',
-        metrics: { tool: 1, facts: 0, boundary: 1, strategy: 1, reference: 0.2 },
+        metrics: { tool: 1, facts: 0, boundary: 1, reference: 0.2 },
         metricReasons: { facts: '0/2 事实命中' },
       }),
     ]);
@@ -172,12 +172,12 @@ describe('Promptfoo 结果评分分析', () => {
       score: 100,
       metrics: { facts: 1 },
     });
-    // 第 2 次：5 + 0 + 10 + 35 + 0.2*25 = 55
+    // 第 2 次：(5 + 0 + 10 + 0.2*25) / 65 = 0.308 → 30.8
     expect(caseItem.attempts[1]).toMatchObject({
       index: 1,
       success: false,
       error: false,
-      score: 55,
+      score: 30.8,
     });
     expect(caseItem.attempts[1]?.metrics.facts).toBe(0);
     expect(caseItem.attempts[1]?.metricReasons.facts).toContain('0/2 事实命中');

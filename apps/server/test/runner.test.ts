@@ -367,7 +367,6 @@ describe('运行配置生成', () => {
           expected_tool_args: { customer_id: 'C1020' },
           expected_facts: [['逾期 27 天', '逾期27天'], ['12,800.00']],
           forbidden: ['涉嫌骗贷', '通讯录'],
-          expected_strategy_code: 'ST_FRAUD_RISK',
           expected_script: '请先确认身份，再提供还款方案。',
         },
       },
@@ -389,14 +388,12 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('逾期 27 天');
     expect(built.text).toContain('12,800.00');
     expect(built.text).toContain('涉嫌骗贷');
-    expect(built.text).toContain('context.strategy');
     expect(built.text).toContain('meta.judge');
     // 预期话术必须进 vars：provider 的 LLM judge 与结果页「话术对比」都依赖它
     expect(built.text).toContain('expected_script: "请先确认身份，再提供还款方案。"');
     expect(built.text).toContain('metric: tool');
     expect(built.text).toContain('metric: facts');
     expect(built.text).toContain('metric: boundary');
-    expect(built.text).toContain('metric: strategy');
     expect(built.text).toContain('metric: reference');
     expect(built.text).toContain('suite: "collection-agent"');
     expect(m.suiteForType('collection-agent')).toBe('collection-agent');

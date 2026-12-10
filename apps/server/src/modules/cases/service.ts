@@ -66,7 +66,10 @@ export function normalizeCaseRecord(
   const repeat = Number(input.repeat);
   record.repeat = Number.isFinite(repeat) ? Math.min(5, Math.max(1, Math.trunc(repeat))) : 1;
 
-  for (const key of ['title', 'source', 'expected_tool', 'expected_strategy_code'] as const) {
+  // 策略维度已下线：旧数据里的字段一并丢弃，避免继续参与运行配置
+  delete record.expected_strategy_code;
+
+  for (const key of ['title', 'source', 'expected_tool'] as const) {
     if (input[key] === undefined) continue;
     const value = String(input[key]).trim();
     if (value) record[key] = value;
