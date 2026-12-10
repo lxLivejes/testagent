@@ -188,7 +188,7 @@ describe('Promptfoo 结果评分分析', () => {
 
   it('未知 suite 不做维度加权', () => {
     const result = wrap([makeRow({ id: 'x-1', metrics: { tool: 1 } })]);
-    const analysis = analyzePromptfooResult(result, 'smoke');
+    const analysis = analyzePromptfooResult(result, 'legacy');
     expect(analysis.summary.score).toBeNull();
     expect(analysis.cases[0]?.score).toBeNull();
   });

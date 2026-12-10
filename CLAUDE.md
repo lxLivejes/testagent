@@ -55,9 +55,7 @@ packages/db/
   migrations/NNN_*.sql   只增不改；已应用的迁移禁止编辑
   seeds/NNN_*.sql        示例数据（启动时按 SEED_DEMO_DATA 导入，_seeds 记账，仅首次）
   src/{types,client,migrate,seeds}.ts
-  seed.js                幂等写入 smoke 用例（eval/cases/*.yaml）
 packages/shared/src/     Zod schema + 前后端类型；改完先 npm run build:libs
-eval/cases/*.yaml       用例种子（运行配置生成来源，不进迁移）
 providers/              Promptfoo provider（CommonJS，Promptfoo 以 file://providers/*.js 加载）
 apps/web/src/
   api.ts                 唯一 HTTP 出口
@@ -69,7 +67,7 @@ apps/web/src/
 - 前端组件不得直接 `fetch`，一律经 `api.ts`。
 - 相对导入带 `.js` 后缀（server / packages），类型导入用 `import type`。
 - `dist/` 是构建产物，只改 `src/`，不要手改。
-- Promptfoo provider 与 `eval/`、`providers/` 是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
+- Promptfoo provider（`providers/`）是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
 
 ## 4. 协作与变更纪律
 
@@ -233,7 +231,7 @@ apps/web/src/
 | 参数校验 | 每个入口 Zod | body / query / params 均 Zod | 已对齐 |
 | 列表分页 | 增长列表都分页 | runs / cases / baselines 均 `page/pageSize`，上限 100 | 已对齐 |
 | 鉴权 | 逐路由 authenticate | 受保护路由统一挂 `preHandler` scope；`API_TOKEN` 可选 | 已对齐；SSO 待接 |
-| 测试 | Vitest 分层 | 18 个单测/契约测试；DB 集成测试待补 | 部分完成 |
+| 测试 | Vitest 分层 | 68 个单测/契约测试；DB 集成测试待补 | 部分完成 |
 | lint / format / CI | 建议补齐 | ESLint + Prettier + GitHub Actions | 已补齐 |
 | 部署 | 多服务 compose + Dockerfile + healthcheck | 多阶段 Dockerfile + app/db compose + healthcheck | 已对齐（前端由 Fastify 托管） |
 | 日志写入 | 攒批写 | `RunLogWriter` 满 20 条 / 5 秒 flush | 已对齐 |
@@ -241,7 +239,7 @@ apps/web/src/
 
 ## 14. 后续开发优先级
 
-1. （P0 已完成）真实评测链路：Promptfoo 子进程执行器 + 运行配置生成 + 结果解析与状态落库（`runner.ts` 的 promptfoo 分支、`modules/runs/`、`providers/`、`eval/cases/smoke.yaml`、迁移 002、种子脚本、路由与页面）。
+1. （P0 已完成）真实评测链路：Promptfoo 子进程执行器 + 运行配置生成 + 结果解析与状态落库（`runner.ts` 的 promptfoo 分支、`modules/runs/`、`providers/`、`packages/db/seeds`、迁移 002、路由与页面）。
 2. 多实例/并行执行：内存队列换 `pg-boss`，明确并发上限与资源互斥。
 3. 登录与权限：接公司 SSO/OIDC，按团队/用户做数据隔离（越权 404）。
 4. 用例编辑、基线设置/对比、趋势图表（ECharts）。

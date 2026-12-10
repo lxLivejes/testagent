@@ -80,7 +80,7 @@ describe('运行接口契约（fake db）', () => {
           name: '测试 Agent',
           config: {
             baseUrl: 'http://127.0.0.1:1',
-            response: { format: 'sse', timeoutMs: 180000 },
+            response: { format: 'agui', timeoutMs: 180000 },
             auth: { type: 'none' },
           },
           created_at: new Date(),
@@ -89,24 +89,24 @@ describe('运行接口契约（fake db）', () => {
       ],
       cases: [
         {
-          suite: 'smoke',
-          id: 'smoke-1',
+          suite: 'collection-agent',
+          id: 'col-1',
           sort_order: 0,
-          record: { query: 'q', expected_contains: ['a'], forbidden: [] },
+          record: { query: 'q', forbidden: [] },
           updated_at: null,
         },
         {
-          suite: 'smoke',
-          id: 'smoke-2',
+          suite: 'collection-agent',
+          id: 'col-2',
           sort_order: 1,
-          record: { query: 'q', expected_contains: ['b'], forbidden: [] },
+          record: { query: 'q', forbidden: [] },
           updated_at: null,
         },
         {
-          suite: 'smoke',
-          id: 'smoke-3',
+          suite: 'collection-agent',
+          id: 'col-3',
           sort_order: 2,
-          record: { query: 'q', expected_contains: ['c'], forbidden: [] },
+          record: { query: 'q', forbidden: [] },
           updated_at: null,
         },
       ],
@@ -123,36 +123,36 @@ describe('运行接口契约（fake db）', () => {
     await app.close();
   });
 
-  it('发起 Promptfoo 评测未选 Agent 返回 VALIDATION_ERROR', async () => {
+  it('发起催收话术评测未选 Agent 返回 VALIDATION_ERROR', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/runs',
       headers: { authorization: `Bearer ${TOKEN}` },
-      payload: { type: 'promptfoo', note: '' },
+      payload: { type: 'collection-agent', note: '' },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe('VALIDATION_ERROR');
     expect(res.json().message).toContain('agentId');
   });
 
-  it('发起 Promptfoo 评测（agentId 存在）返回 201', async () => {
+  it('发起催收话术评测（agentId 存在）返回 201', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/runs',
       headers: { authorization: `Bearer ${TOKEN}` },
       payload: {
-        type: 'promptfoo',
+        type: 'collection-agent',
         agentId: 'agent-1',
         note: '测试',
         repeat: 1,
-        caseIds: ['smoke-1'],
+        caseIds: ['col-1'],
       },
     });
     expect(res.statusCode).toBe(201);
     expect(res.json().success).toBe(true);
     expect(res.json().data.id).toBeTruthy();
     expect(res.json().data.seq).toBe(1);
-    expect(res.json().data.caseIds).toEqual(['smoke-1']);
+    expect(res.json().data.caseIds).toEqual(['col-1']);
   });
 
   it('每次发起评测分配新的递增编号', async () => {
@@ -191,11 +191,11 @@ describe('运行接口契约（fake db）', () => {
       method: 'POST',
       url: '/api/runs',
       payload: {
-        type: 'promptfoo',
+        type: 'collection-agent',
         agentId: 'agent-llm',
         note: '',
         repeat: 1,
-        caseIds: ['smoke-1'],
+        caseIds: ['col-1'],
       },
     });
     expect(res.statusCode).toBe(400);
@@ -213,7 +213,7 @@ describe('运行接口契约（fake db）', () => {
     store.runs.push({
       id: 'run-no-result',
       seq: 1,
-      type: 'promptfoo',
+      type: 'collection-agent',
       status: 'succeeded',
       note: '',
       agent_id: null,
@@ -237,7 +237,7 @@ describe('运行接口契约（fake db）', () => {
     store.runs.push({
       id: 'run-base',
       seq: 2,
-      type: 'promptfoo',
+      type: 'collection-agent',
       status: 'succeeded',
       note: '基线运行',
       agent_id: null,
@@ -262,7 +262,12 @@ describe('运行接口契约（fake db）', () => {
               {
                 success: true,
                 testCase: {
-                  metadata: { id: 'smoke-1', suite: 'smoke', severity: 'P0', tags: ['smoke'] },
+                  metadata: {
+                    id: 'col-1',
+                    suite: 'collection-agent',
+                    severity: 'P0',
+                    tags: ['collection-agent'],
+                  },
                 },
                 gradingResult: {
                   componentResults: [
@@ -279,29 +284,34 @@ describe('运行接口契约（fake db）', () => {
 
     const created = await app.inject({ method: 'POST', url: '/api/runs/run-base/baseline' });
     expect(created.statusCode).toBe(200);
-    expect(created.json().data.type).toBe('smoke');
+    expect(created.json().data.type).toBe('collection-agent');
 
     const analysis = await app.inject({ method: 'GET', url: '/api/runs/run-base/analysis' });
     expect(analysis.statusCode).toBe(200);
     const data = analysis.json().data;
     expect(data.available).toBe(true);
-    expect(data.baseline.type).toBe('smoke');
+    expect(data.baseline.type).toBe('collection-agent');
     expect(data.comparison.counts.samePass).toBe(1);
 
-    const detail = await app.inject({ method: 'GET', url: '/api/baselines/smoke' });
+    const detail = await app.inject({ method: 'GET', url: '/api/baselines/collection-agent' });
     expect(detail.statusCode).toBe(200);
-    expect(detail.json().data.type).toBe('smoke');
+    expect(detail.json().data.type).toBe('collection-agent');
 
-    const removed = await app.inject({ method: 'DELETE', url: '/api/baselines/smoke' });
+    const removed = await app.inject({ method: 'DELETE', url: '/api/baselines/collection-agent' });
     expect(removed.statusCode).toBe(200);
-    expect(removed.json().data.type).toBe('smoke');
+    expect(removed.json().data.type).toBe('collection-agent');
   });
 
   it('人工判定：按执行保存、未判定不计入、可清除', async () => {
     const row = {
       success: true,
       testCase: {
-        metadata: { id: 'smoke-1', suite: 'smoke', severity: 'P0', tags: ['smoke'] },
+        metadata: {
+          id: 'col-1',
+          suite: 'collection-agent',
+          severity: 'P0',
+          tags: ['collection-agent'],
+        },
         vars: {},
       },
       response: { output: '话术正文' },
@@ -310,13 +320,13 @@ describe('运行接口契约（fake db）', () => {
     store.runs.push({
       id: 'run-verdict',
       seq: 3,
-      type: 'promptfoo',
+      type: 'collection-agent',
       status: 'succeeded',
       note: '',
       agent_id: null,
       repeat: 2,
       exit_code: 0,
-      case_ids: ['smoke-1'],
+      case_ids: ['col-1'],
       engine: 'promptfoo',
       summary: { total: 2, passed: 2, failed: 0, errors: 0, passRate: 1 },
       error: null,
@@ -336,7 +346,7 @@ describe('运行接口契约（fake db）', () => {
     const passRes = await app.inject({
       method: 'PUT',
       url: '/api/runs/run-verdict/verdicts',
-      payload: { caseId: 'smoke-1', runIndex: 0, verdict: 'pass' },
+      payload: { caseId: 'col-1', runIndex: 0, verdict: 'pass' },
     });
     expect(passRes.statusCode).toBe(200);
 
@@ -355,7 +365,7 @@ describe('运行接口契约（fake db）', () => {
     await app.inject({
       method: 'PUT',
       url: '/api/runs/run-verdict/verdicts',
-      payload: { caseId: 'smoke-1', runIndex: 1, verdict: 'fail' },
+      payload: { caseId: 'col-1', runIndex: 1, verdict: 'fail' },
     });
     const detail2 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict' });
     expect(detail2.json().data.verdictSummary).toEqual({
@@ -369,7 +379,7 @@ describe('运行接口契约（fake db）', () => {
     await app.inject({
       method: 'PUT',
       url: '/api/runs/run-verdict/verdicts',
-      payload: { caseId: 'smoke-1', runIndex: 1, verdict: null },
+      payload: { caseId: 'col-1', runIndex: 1, verdict: null },
     });
     const analysis2 = await app.inject({ method: 'GET', url: '/api/runs/run-verdict/analysis' });
     expect(analysis2.json().data.analysis.cases[0].verdicts).toEqual(['pass', null]);
@@ -377,7 +387,7 @@ describe('运行接口契约（fake db）', () => {
     const invalid = await app.inject({
       method: 'PUT',
       url: '/api/runs/run-verdict/verdicts',
-      payload: { caseId: 'smoke-1', runIndex: 0, verdict: 'maybe' },
+      payload: { caseId: 'col-1', runIndex: 0, verdict: 'maybe' },
     });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().error).toBe('VALIDATION_ERROR');
@@ -394,7 +404,10 @@ describe('运行接口契约（fake db）', () => {
   });
 
   it('用例趋势接口：suite 必填，返回用例字典与运行点', async () => {
-    const okRes = await app.inject({ method: 'GET', url: '/api/trends/cases?suite=smoke' });
+    const okRes = await app.inject({
+      method: 'GET',
+      url: '/api/trends/cases?suite=collection-agent',
+    });
     expect(okRes.statusCode).toBe(200);
     expect(okRes.json().data).toEqual({ cases: [], points: [] });
 
@@ -406,28 +419,28 @@ describe('运行接口契约（fake db）', () => {
 
   it('用例 CRUD：新建归一化、重复 409、更新/删除与不存在 404', async () => {
     const payload = {
-      suite: 'smoke',
+      suite: 'collection-agent',
       record: {
-        id: 'smoke-new',
+        id: 'col-new',
         query: '新问题',
-        tags: 'smoke,新增',
+        tags: '催收,新增',
         severity: 'p1',
-        expected_contains: 'a,b',
+        expected_script_contains: 'a,b',
       },
     };
 
     const created = await app.inject({ method: 'POST', url: '/api/cases', payload });
     expect(created.statusCode).toBe(201);
     expect(created.json().data.record).toMatchObject({
-      id: 'smoke-new',
-      suite: 'smoke',
+      id: 'col-new',
+      suite: 'collection-agent',
       query: '新问题',
-      tags: ['smoke', '新增'],
+      tags: ['催收', '新增'],
       severity: 'P1',
-      expected_contains: ['a', 'b'],
+      expected_script_contains: ['a', 'b'],
       repeat: 1,
     });
-    expect(store.cases.some((row) => row.id === 'smoke-new')).toBe(true);
+    expect(store.cases.some((row) => row.id === 'col-new')).toBe(true);
 
     const duplicate = await app.inject({ method: 'POST', url: '/api/cases', payload });
     expect(duplicate.statusCode).toBe(409);
@@ -436,7 +449,7 @@ describe('运行接口契约（fake db）', () => {
     const invalid = await app.inject({
       method: 'POST',
       url: '/api/cases',
-      payload: { suite: 'smoke', record: { id: 'no-query' } },
+      payload: { suite: 'collection-agent', record: { id: 'no-query' } },
     });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().message).toContain('query');
@@ -451,39 +464,50 @@ describe('运行接口契约（fake db）', () => {
 
     const updated = await app.inject({
       method: 'PUT',
-      url: '/api/cases/smoke/smoke-new',
+      url: '/api/cases/collection-agent/col-new',
       payload: { record: { id: 'ignored', query: '更新后', severity: 'P0' } },
     });
     expect(updated.statusCode).toBe(200);
     expect(updated.json().data.record).toMatchObject({
-      id: 'smoke-new',
+      id: 'col-new',
       query: '更新后',
       severity: 'P0',
     });
 
     const missingUpdate = await app.inject({
       method: 'PUT',
-      url: '/api/cases/smoke/not-exist',
+      url: '/api/cases/collection-agent/not-exist',
       payload: { record: { id: 'not-exist', query: 'q' } },
     });
     expect(missingUpdate.statusCode).toBe(404);
     expect(missingUpdate.json().error).toBe('NOT_FOUND');
 
-    const removed = await app.inject({ method: 'DELETE', url: '/api/cases/smoke/smoke-new' });
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: '/api/cases/collection-agent/col-new',
+    });
     expect(removed.statusCode).toBe(200);
-    expect(removed.json().data).toEqual({ suite: 'smoke', id: 'smoke-new' });
-    expect(store.cases.some((row) => row.id === 'smoke-new')).toBe(false);
+    expect(removed.json().data).toEqual({ suite: 'collection-agent', id: 'col-new' });
+    expect(store.cases.some((row) => row.id === 'col-new')).toBe(false);
 
-    const removedAgain = await app.inject({ method: 'DELETE', url: '/api/cases/smoke/smoke-new' });
+    const removedAgain = await app.inject({
+      method: 'DELETE',
+      url: '/api/cases/collection-agent/col-new',
+    });
     expect(removedAgain.statusCode).toBe(404);
   });
 
   it('用例列表支持 suite 过滤', async () => {
-    const res = await app.inject({ method: 'GET', url: '/api/cases?suite=smoke&pageSize=100' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/cases?suite=collection-agent&pageSize=100',
+    });
     expect(res.statusCode).toBe(200);
     const data = res.json().data;
     expect(data.items.length).toBeGreaterThan(0);
-    expect(data.items.every((item: { suite: string }) => item.suite === 'smoke')).toBe(true);
+    expect(data.items.every((item: { suite: string }) => item.suite === 'collection-agent')).toBe(
+      true,
+    );
     expect(data.total).toBe(data.items.length);
   });
 
@@ -491,9 +515,9 @@ describe('运行接口契约（fake db）', () => {
     const res = await app.inject({ method: 'GET', url: '/api/meta' });
     expect(res.statusCode).toBe(200);
     const data = res.json().data;
-    expect(data.suites).toEqual(['smoke', 'collection-agent']);
+    expect(data.suites).toEqual(['collection-agent']);
     expect(data.promptfooEnabled).toBe(true);
-    expect(data.types.map((t: { id: string }) => t.id)).toContain('promptfoo');
+    expect(data.types.map((t: { id: string }) => t.id)).not.toContain('promptfoo');
     expect(data.types.map((t: { id: string }) => t.id)).toContain('collection-agent');
     expect(
       data.types.find((t: { id: string; suite?: string }) => t.id === 'collection-agent')?.suite,

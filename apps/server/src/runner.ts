@@ -17,7 +17,6 @@ import { getJudgePrompt } from './modules/settings/service.js';
 
 /** 可跑的评测类型。kind=promptfoo 的 id 由 config.ts 的 suiteForType 映射到 suite。 */
 export const RUN_TYPES: RunTypeInfo[] = [
-  { id: 'promptfoo', label: '冒烟评测（Promptfoo）', kind: 'promptfoo', suite: 'smoke' },
   {
     id: 'collection-agent',
     label: '催收话术评测（Promptfoo）',

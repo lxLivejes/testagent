@@ -3,29 +3,29 @@ import { normalizeCaseRecord } from '../src/modules/cases/service.js';
 
 describe('用例 record 归一化', () => {
   it('补默认值并把逗号分隔字符串拆成数组', () => {
-    const record = normalizeCaseRecord('smoke', {
+    const record = normalizeCaseRecord('collection-agent', {
       id: ' c1 ',
       query: ' q ',
-      tags: 'smoke, 新增',
+      tags: '催收, 新增',
       severity: 'p0',
-      expected_contains: 'a, b',
+      expected_script_contains: 'a, b',
     });
 
     expect(record).toMatchObject({
       id: 'c1',
-      suite: 'smoke',
+      suite: 'collection-agent',
       query: 'q',
-      tags: ['smoke', '新增'],
+      tags: ['催收', '新增'],
       severity: 'P0',
       repeat: 1,
-      expected_contains: ['a', 'b'],
+      expected_script_contains: ['a', 'b'],
     });
   });
 
   it('保留高级字段，并强制 id/suite 与路径一致', () => {
     const record = normalizeCaseRecord('collection-agent', {
       id: 'c2',
-      suite: 'smoke',
+      suite: 'legacy',
       query: 'q',
       expected_tool_args: { customer_id: 'C1' },
       custom_field: { keep: true },
@@ -40,8 +40,12 @@ describe('用例 record 归一化', () => {
   });
 
   it('query 必填、id 只允许安全字符', () => {
-    expect(() => normalizeCaseRecord('smoke', { id: 'c3', query: '  ' })).toThrow('record.query');
-    expect(() => normalizeCaseRecord('smoke', { id: 'bad id', query: 'q' })).toThrow('record.id');
+    expect(() => normalizeCaseRecord('collection-agent', { id: 'c3', query: '  ' })).toThrow(
+      'record.query',
+    );
+    expect(() => normalizeCaseRecord('collection-agent', { id: 'bad id', query: 'q' })).toThrow(
+      'record.id',
+    );
   });
 
   it('归一化预期行为与话术包含/拒答关键词', () => {

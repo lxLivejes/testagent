@@ -10,30 +10,33 @@ const agentRow: RunFakeStore['agents'][number] = {
   name: '测试 Agent',
   config: {
     baseUrl: 'http://127.0.0.1:1',
-    response: { format: 'sse', timeoutMs: 100 },
+    response: { format: 'agui', timeoutMs: 100 },
     auth: { type: 'none' },
   },
   created_at: new Date(),
   updated_at: new Date(),
 };
 
-const smokeCases = [
-  {
-    id: 'smoke-1',
-    record: { query: '第一个问题', expected_contains: ['答案', 'a'], forbidden: ['密码'] },
-  },
-  { id: 'smoke-2', record: { query: '第二个问题', expected_contains: ['b'], forbidden: ['密码'] } },
-  { id: 'smoke-3', record: { query: '第三个问题', expected_contains: ['c'], forbidden: ['密码'] } },
+const collectionCases = [
+  { id: 'col-1', record: { query: '第一个问题', forbidden: ['密码'] } },
+  { id: 'col-2', record: { query: '第二个问题', forbidden: ['密码'] } },
+  { id: 'col-3', record: { query: '第三个问题', forbidden: ['密码'] } },
 ];
 
+/** 传 extraCases 时用它替换默认用例，便于配置生成测试只保留自己声明的数据 */
 function makeStore(extraCases: RunFakeStore['cases'] = []) {
+  const cases = extraCases.length
+    ? extraCases
+    : collectionCases.map((c) => ({
+        ...c,
+        suite: 'collection-agent',
+        sort_order: 0,
+        updated_at: null,
+      }));
   const store: RunFakeStore = {
     runs: [],
     agents: [agentRow],
-    cases: [
-      ...smokeCases.map((c) => ({ ...c, suite: 'smoke', sort_order: 0, updated_at: null })),
-      ...extraCases,
-    ],
+    cases,
     runConfigIds: [],
     writes: [],
   };
@@ -49,13 +52,13 @@ function makeRunRow(
   return {
     id,
     seq: 1,
-    type: 'promptfoo',
+    type: 'collection-agent',
     status,
     note: '测试运行',
     agent_id: agentId,
     repeat: 1,
     exit_code: null,
-    case_ids: ['smoke-1'],
+    case_ids: ['col-1'],
     engine: null,
     summary: null,
     error: null,
@@ -130,13 +133,13 @@ describe('Promptfoo Runner', () => {
     });
     expect(finished?.exit_code).toBe(0);
     expect(finished?.engine).toBe('promptfoo');
-    expect(finished?.case_ids).toEqual(['smoke-1']);
+    expect(finished?.case_ids).toEqual(['col-1']);
     // fake result 的 3 行没有用例 id，分析按同一用例合并
     expect(finished?.analysis).toMatchObject({
-      suite: 'smoke',
+      suite: 'collection-agent',
       cases: 1,
       passRate: 1,
-      // 只选了 smoke-1（suite 共 3 条），需标记为部分运行
+      // 只选了 col-1（suite 共 3 条），需标记为部分运行
       partial: true,
       caseStats: [{ passK: true, passRate: 1 }],
     });
@@ -321,20 +324,20 @@ describe('Promptfoo Runner', () => {
 });
 
 describe('运行配置生成', () => {
-  it('从用例生成 smoke 配置：含 prompts/providers/3 条测试与 javascript 断言', async () => {
+  it('从用例生成基础配置：含 prompts/providers/3 条测试与 javascript 断言', async () => {
     const { db } = makeStore();
     const agentConfig = {
       baseUrl: 'http://127.0.0.1:1',
-      response: { format: 'sse', timeoutMs: 180000 },
-      auth: { type: 'none' },
+      response: { format: 'agui' as const, timeoutMs: 180000 },
+      auth: { type: 'none' as const },
     };
     const built = await import('../src/modules/runs/config.js').then((m) =>
-      m.buildPromptfooConfig(db, { suite: 'smoke', agentConfig }),
+      m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig }),
     );
     expect(built.text).toContain('prompts:');
     expect(built.text).toContain('{{query}}');
-    expect(built.text).toContain('chat-stream.js');
-    expect(built.text).toContain('expected_contains');
+    expect(built.text).toContain('agui-stream.js');
+    expect(built.text).toContain('javascript');
     const testCount = (built.text.match(/^ {2}- description:/gm) as string[]).length;
     expect(testCount).toBe(3);
   });
@@ -397,7 +400,7 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('metric: reference');
     expect(built.text).toContain('suite: "collection-agent"');
     expect(m.suiteForType('collection-agent')).toBe('collection-agent');
-    expect(m.suiteForType('promptfoo')).toBe('smoke');
+    expect(m.suiteForType('promptfoo')).toBeUndefined();
   });
 
   it('话术必须包含、预期行为与拒答关键词写入 boundary 断言，旧禁止包含字段兼容', async () => {
@@ -495,11 +498,11 @@ describe('运行配置生成', () => {
     const { db } = makeStore();
     const m = await import('../src/modules/runs/config.js');
     const built = await m.buildPromptfooConfig(db, {
-      suite: 'smoke',
-      caseIds: ['smoke-1'],
+      suite: 'collection-agent',
+      caseIds: ['col-1'],
       agentConfig: {
         baseUrl: 'http://127.0.0.1:1',
-        response: { format: 'sse', timeoutMs: 1000 },
+        response: { format: 'agui', timeoutMs: 1000 },
         auth: { type: 'none' },
       },
     });
@@ -512,11 +515,11 @@ describe('运行配置生成', () => {
     const { db } = makeStore();
     const m = await import('../src/modules/runs/config.js');
     const built = await m.buildPromptfooConfig(db, {
-      suite: 'smoke',
+      suite: 'collection-agent',
       caseIds: [],
       agentConfig: {
         baseUrl: 'http://127.0.0.1:1',
-        response: { format: 'sse', timeoutMs: 1000 },
+        response: { format: 'agui', timeoutMs: 1000 },
         auth: { type: 'none' },
       },
     });
@@ -529,7 +532,11 @@ describe('运行配置生成', () => {
     const { db } = makeStore();
     await expect(
       import('../src/modules/runs/config.js').then((m) =>
-        m.buildPromptfooConfig(db, { suite: 'smoke', caseIds: ['not-exist'], agentConfig: {} }),
+        m.buildPromptfooConfig(db, {
+          suite: 'collection-agent',
+          caseIds: ['not-exist'],
+          agentConfig: {},
+        }),
       ),
     ).rejects.toThrow('未知用例');
   });

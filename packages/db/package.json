@@ -14,8 +14,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "migrate": "tsx src/cli.ts",
-    "seed": "node seed.js"
+    "migrate": "tsx src/cli.ts"
   },
   "dependencies": {
     "js-yaml": "^4.3.3",

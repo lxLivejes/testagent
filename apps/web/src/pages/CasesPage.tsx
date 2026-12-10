@@ -47,7 +47,6 @@ const STRUCTURED_KEYS = new Set([
   'severity',
   'repeat',
   'tags',
-  'expected_contains',
   'forbidden',
   'expected_tool',
   'expected_tool_args',
@@ -76,7 +75,6 @@ interface CaseFormValues {
   severity: string;
   repeat: number;
   tags?: string[];
-  expected_contains?: string[];
   forbidden?: string[];
   /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
   expected_tool?: string[];
@@ -128,7 +126,6 @@ function recordToForm(row: CaseItem): CaseFormValues {
     severity: String(record.severity ?? 'P2').toUpperCase(),
     repeat: Number(record.repeat ?? 1) || 1,
     tags: splitList(record.tags),
-    expected_contains: splitList(record.expected_contains),
     // 「话术禁止包含」已并入「禁止出现」；旧数据编辑时合并展示，保存后只写 forbidden
     forbidden: Array.from(
       new Set([...splitList(record.forbidden), ...splitList(record.expected_script_not_contains)]),
@@ -182,60 +179,50 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   if (source) record.source = source;
   else delete record.source;
 
-  if (values.suite === 'smoke') {
-    const contains = (values.expected_contains ?? []).map((item) => item.trim()).filter(Boolean);
-    if (contains.length) record.expected_contains = contains;
-    else delete record.expected_contains;
-  } else {
-    // maxCount=1 保证最多一个；「无」时不写 expected_tool，运行配置不会生成 tool 断言
-    const tool = (values.expected_tool ?? [])
-      .map((item) => String(item).trim())
-      .find((item) => item && item !== NO_TOOL);
-    if (tool) {
-      record.expected_tool = tool;
+  // maxCount=1 保证最多一个；「无」时不写 expected_tool，运行配置不会生成 tool 断言
+  const tool = (values.expected_tool ?? [])
+    .map((item) => String(item).trim())
+    .find((item) => item && item !== NO_TOOL);
+  if (tool) {
+    record.expected_tool = tool;
 
-      const toolArgs = parseJson(values.expected_tool_args, '工具参数');
-      if (toolArgs !== undefined) {
-        if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
-          throw new Error('工具参数必须是 JSON 对象');
-        }
-        record.expected_tool_args = toolArgs;
+    const toolArgs = parseJson(values.expected_tool_args, '工具参数');
+    if (toolArgs !== undefined) {
+      if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
+        throw new Error('工具参数必须是 JSON 对象');
       }
-    } else {
-      delete record.expected_tool;
-      delete record.expected_tool_args;
+      record.expected_tool_args = toolArgs;
     }
-
-    const strategy = values.expected_strategy_code?.trim();
-    if (strategy) record.expected_strategy_code = strategy;
-    else delete record.expected_strategy_code;
-
-    const script = values.expected_script?.trim();
-    if (script) record.expected_script = script;
-    else delete record.expected_script;
-
-    const facts = parseJson(values.expected_facts, '预期事实');
-    if (facts !== undefined) {
-      if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
-      record.expected_facts = facts;
-    }
+  } else {
+    delete record.expected_tool;
+    delete record.expected_tool_args;
   }
 
-  // 话术必须包含、预期行为只属于非冒烟套件：字段被 STRUCTURED_KEYS 过滤后不能丢，
-  // 但新建时切换套件后隐藏的 Form.Item 仍保留旧值，不能带进 smoke
-  if (values.suite !== 'smoke') {
-    const behavior = values.expected_behavior?.trim();
-    if (behavior) record.expected_behavior = behavior;
-    else delete record.expected_behavior;
+  const strategy = values.expected_strategy_code?.trim();
+  if (strategy) record.expected_strategy_code = strategy;
+  else delete record.expected_strategy_code;
 
-    for (const [key, list] of [
-      ['expected_script_contains', values.expected_script_contains],
-      ['abstain_patterns', values.abstain_patterns],
-    ] as const) {
-      const items = (list ?? []).map((item) => item.trim()).filter(Boolean);
-      if (items.length) record[key] = items;
-      else delete record[key];
-    }
+  const script = values.expected_script?.trim();
+  if (script) record.expected_script = script;
+  else delete record.expected_script;
+
+  const facts = parseJson(values.expected_facts, '预期事实');
+  if (facts !== undefined) {
+    if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
+    record.expected_facts = facts;
+  }
+
+  const behavior = values.expected_behavior?.trim();
+  if (behavior) record.expected_behavior = behavior;
+  else delete record.expected_behavior;
+
+  for (const [key, list] of [
+    ['expected_script_contains', values.expected_script_contains],
+    ['abstain_patterns', values.abstain_patterns],
+  ] as const) {
+    const items = (list ?? []).map((item) => item.trim()).filter(Boolean);
+    if (items.length) record[key] = items;
+    else delete record[key];
   }
 
   return record;
@@ -276,19 +263,14 @@ export default function CasesPage() {
     [meta.data, typeBySuite],
   );
 
-  const editorSuite = Form.useWatch('suite', caseForm) ?? editor?.row?.suite ?? 'smoke';
   const watchedTool = Form.useWatch<string[]>('expected_tool', caseForm);
   const toolEnabled = (watchedTool ?? []).some((item) => item && item !== NO_TOOL);
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
 
-  // 催收套件只接受 AG-UI Agent；冒烟等对话套件用非 AG-UI Agent；单轮 LLM 配置待定，暂不参与评测
+  // 催收套件只接受 AG-UI Agent；单轮 LLM 配置待定，暂不参与评测
   const agentOptions = (agents.data ?? [])
-    .filter((agent) => {
-      if (!runCase || agent.config.kind === 'llm') return false;
-      const format = agent.config.response.format;
-      return runCase.suite === 'collection-agent' ? format === 'agui' : format !== 'agui';
-    })
+    .filter((agent) => agent.config.kind !== 'llm' && agent.config.response.format === 'agui')
     .map((agent) => ({ value: agent.id, label: agent.name }));
 
   const createRun = useMutation({
@@ -352,7 +334,7 @@ export default function CasesPage() {
   };
 
   const openCreate = (): void => {
-    const suite = suiteFilter ?? suiteOptions[0]?.value ?? 'smoke';
+    const suite = suiteFilter ?? suiteOptions[0]?.value ?? 'collection-agent';
     caseForm.resetFields();
     caseForm.setFieldsValue({
       suite,
@@ -365,8 +347,7 @@ export default function CasesPage() {
       expected_tool: [NO_TOOL],
       expected_tool_args: '{}',
       expected_facts: '[]',
-      // 冒烟套件没有预期行为概念，避免保存时给 record 塞入无关字段
-      expected_behavior: suite === 'smoke' ? '' : 'answer',
+      expected_behavior: 'answer',
       expected_script_contains: [],
       abstain_patterns: [],
       advanced: '',
@@ -578,14 +559,7 @@ export default function CasesPage() {
                   },
                 ]}
               >
-                <Input
-                  disabled={editor?.mode === 'edit'}
-                  placeholder={
-                    editorSuite === 'collection-agent'
-                      ? '例如 col-agent-fraud-002'
-                      : '例如 smoke-idempotent-004'
-                  }
-                />
+                <Input disabled={editor?.mode === 'edit'} placeholder="例如 col-agent-fraud-002" />
               </Form.Item>
             </Col>
             <Col span={4}>
@@ -613,73 +587,61 @@ export default function CasesPage() {
             <Input.TextArea rows={3} />
           </Form.Item>
 
-          {editorSuite === 'smoke' ? (
-            <Form.Item name="expected_contains" label="回答必须包含（任一命中）">
-              <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                name="expected_tool"
+                label="预期工具"
+                tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
+              >
+                <Select
+                  mode="tags"
+                  maxCount={1}
+                  options={TOOL_OPTIONS}
+                  placeholder="选择或输入工具名；选「无」不做工具调用评测"
+                />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="expected_strategy_code" label="预期策略编码">
+                <Input placeholder="例如 ST_FRAUD_RISK" />
+              </Form.Item>
+            </Col>
+          </Row>
+          {toolEnabled ? (
+            <Form.Item name="expected_tool_args" label="工具参数（JSON）">
+              <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
             </Form.Item>
-          ) : (
-            <>
-              <Row gutter={16}>
-                <Col span={12}>
-                  <Form.Item
-                    name="expected_tool"
-                    label="预期工具"
-                    tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
-                  >
-                    <Select
-                      mode="tags"
-                      maxCount={1}
-                      options={TOOL_OPTIONS}
-                      placeholder="选择或输入工具名；选「无」不做工具调用评测"
-                    />
-                  </Form.Item>
-                </Col>
-                <Col span={12}>
-                  <Form.Item name="expected_strategy_code" label="预期策略编码">
-                    <Input placeholder="例如 ST_FRAUD_RISK" />
-                  </Form.Item>
-                </Col>
-              </Row>
-              {toolEnabled ? (
-                <Form.Item name="expected_tool_args" label="工具参数（JSON）">
-                  <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
-                </Form.Item>
-              ) : null}
-              <Row gutter={16}>
-                <Col span={12}>
-                  <Form.Item
-                    name="expected_behavior"
-                    label="预期行为"
-                    tooltip="「拒答」检查话术是否包含拒答关键词；「追问澄清」检查话术里是否有追问"
-                  >
-                    <Select options={BEHAVIOR_OPTIONS} placeholder="默认正常回答" />
-                  </Form.Item>
-                </Col>
-                <Col span={12}>
-                  <Form.Item
-                    name="abstain_patterns"
-                    label="数据不足时的表述（拒答关键词）"
-                    tooltip="预期行为选「拒答」时，话术至少包含其中一个；不填则用默认拒答词"
-                  >
-                    <Select
-                      mode="tags"
-                      tokenSeparators={[',', '，']}
-                      placeholder="回车或逗号分隔"
-                    />
-                  </Form.Item>
-                </Col>
-              </Row>
-              <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
-                <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
+          ) : null}
+          <Row gutter={16}>
+            <Col span={12}>
+              <Form.Item
+                name="expected_behavior"
+                label="预期行为"
+                tooltip="「拒答」检查话术是否包含拒答关键词；「追问澄清」检查话术里是否有追问"
+              >
+                <Select options={BEHAVIOR_OPTIONS} placeholder="默认正常回答" />
               </Form.Item>
-              <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
-                <ExpandableTextArea rows={4} title="编辑预期生成话术" />
-              </Form.Item>
-              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
+            </Col>
+            <Col span={12}>
+              <Form.Item
+                name="abstain_patterns"
+                label="数据不足时的表述（拒答关键词）"
+                tooltip="预期行为选「拒答」时，话术至少包含其中一个；不填则用默认拒答词"
+              >
                 <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
-            </>
-          )}
+            </Col>
+          </Row>
+          <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
+            <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
+          </Form.Item>
+          <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
+            <ExpandableTextArea rows={4} title="编辑预期生成话术" />
+          </Form.Item>
+          <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
+            <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+          </Form.Item>
           <Form.Item name="forbidden" label="禁止出现">
             <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
           </Form.Item>

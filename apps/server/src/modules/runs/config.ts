@@ -7,23 +7,18 @@ import { validation } from '../../errors.js';
 
 /**
  * 运行配置生成：从数据库用例生成 Promptfoo YAML。
- * - smoke：确定性规则断言（contains / 禁止 / 非空），不含 LLM judge。
  * - collection-agent：催收话术，确定性断言 tool / facts / boundary（strategy / reference 后续接入）。
  *
  * 生成物只含确定性断言，不含任何密钥；Agent 鉴权配置通过子进程 EVAL_AGENT_CONFIG 注入（见 runner.ts）。
  */
 
-/** 已知 suite 及种子来源（种子由 packages/db/seeds 或 npm run db:seed 写入 cases 表） */
-const SUITE_SEEDS = {
-  smoke: 'eval/cases/smoke.yaml',
-  'collection-agent': 'eval/cases/collection-agent.yaml',
-} as const;
+/** 可运行的用例套件（用例由 packages/db/seeds 写入 cases 表） */
+const SUITES = ['collection-agent'] as const;
 
-export type SuiteId = keyof typeof SUITE_SEEDS;
+export type SuiteId = (typeof SUITES)[number];
 
-/** 运行 type → suite：旧 type=promptfoo 继续跑 smoke；collection-agent 直接作为 type */
+/** 运行 type → suite：collection-agent 直接作为 type */
 const TYPE_SUITE: Record<string, SuiteId> = {
-  promptfoo: 'smoke',
   'collection-agent': 'collection-agent',
 };
 
@@ -31,10 +26,7 @@ export function suiteForType(type: string): SuiteId | undefined {
   return TYPE_SUITE[type];
 }
 
-/** 默认 suite（兼容旧调用） */
-export const PROMPTFOO_SUITE: SuiteId = 'smoke';
-
-export const SUITE_LIST = Object.keys(SUITE_SEEDS) as SuiteId[];
+export const SUITE_LIST: SuiteId[] = [...SUITES];
 
 /**
  * provider 目录：从当前模块定位仓库根，dev(src) 与 runtime(dist) 层级一致。
@@ -86,7 +78,7 @@ export async function listSuiteCases(db: Kysely<Database>, suite: string): Promi
 }
 
 export function validateSuite(suite: string): void {
-  if (!(suite in SUITE_SEEDS)) {
+  if (!(SUITES as readonly string[]).includes(suite)) {
     throw validation(`未知 suite：${suite}`);
   }
 }
@@ -156,35 +148,8 @@ function splitList(value: unknown): string[] {
     .filter(Boolean);
 }
 
-function joinList(list: string[]): string {
-  return list.length ? list.join(',') : '[]';
-}
-
 function listOf(value: unknown): string[] {
   return Array.isArray(value) ? value.map((v) => String(v)) : [];
-}
-
-function javascriptAsserter(name: string): { type: string; value: string } {
-  return {
-    type: 'javascript',
-    value: `const res = context.providerResponse || {};
-const out = String(res.output ?? context.output ?? '');
-const split = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
-return ${name};
-`,
-  };
-}
-
-function containsAsserter(): { type: string; value: string } {
-  return javascriptAsserter('split(context.vars.expected_contains).some((x) => out.includes(x))');
-}
-
-function forbiddenAsserter(): { type: string; value: string } {
-  return javascriptAsserter('!split(context.vars.forbidden).some((x) => out.includes(x))');
-}
-
-function nonEmptyAsserter(): { type: string; value: string } {
-  return javascriptAsserter('out.trim().length > 0');
 }
 
 interface AssertSpec {
@@ -367,25 +332,6 @@ interface RenderedTest {
   asserts: AssertSpec[];
 }
 
-function buildSmokeTest(c: CaseRecord): RenderedTest {
-  const query = String(c.record.query ?? '');
-  return {
-    description: `${c.id} ${query.slice(0, 80)}`,
-    metadata: {
-      id: c.id,
-      suite: 'smoke',
-      tags: listOf(c.record.tags),
-      severity: String(c.record.severity ?? '') || undefined,
-    },
-    vars: {
-      query,
-      expected_contains: joinList(splitList(c.record.expected_contains)),
-      forbidden: joinList(splitList(c.record.forbidden)),
-    },
-    asserts: [containsAsserter(), forbiddenAsserter(), nonEmptyAsserter()],
-  };
-}
-
 function buildCollectionTest(c: CaseRecord): RenderedTest {
   const record = c.record;
   const query = String(record.query ?? '');
@@ -447,9 +393,7 @@ function renderYaml(
   provider: { id: string; label: string; timeoutMs: number },
 ): string {
   const selected = new Set(caseIds);
-  const tests = cases
-    .filter((c) => selected.has(c.id))
-    .map((c) => (suite === 'collection-agent' ? buildCollectionTest(c) : buildSmokeTest(c)));
+  const tests = cases.filter((c) => selected.has(c.id)).map(buildCollectionTest);
 
   return `# Promptfoo 运行配置（自动生成，不含密钥）
 description: "Promptfoo run config for suite ${suite}"
