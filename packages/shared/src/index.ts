@@ -193,6 +193,21 @@ export const P8CaseRecordSchema = z
     sqls: z.array(z.string().min(1)).max(50).default([]),
     assertions: z.array(P8AssertionSchema).max(50).default([]),
     expectedScript: z.string().optional(),
+    /**
+     * 以下评测标准与对话用例同名，存同一套字段，便于编辑器与结果页口径统一；
+     * P8 执行时只有包含 / 禁止 / 事实做本地检查（仅展示），工具调用仅保存不判定。
+     */
+    expected_tool: z.string().trim().max(200).optional(),
+    expected_tool_args: z.record(z.unknown()).optional(),
+    /** 话术必须包含（全部命中） */
+    expected_script_contains: z.array(z.string().trim().min(1)).max(100).default([]),
+    /** 禁止出现 */
+    forbidden: z.array(z.string().trim().min(1)).max(100).default([]),
+    /** 关键事实：每组为可选表述，组内任一命中即可 */
+    expected_facts: z
+      .array(z.union([z.string().trim().min(1), z.array(z.string().trim().min(1)).min(1).max(20)]))
+      .max(100)
+      .default([]),
     tags: z.array(z.string()).optional(),
     severity: z.enum(['P0', 'P1', 'P2', 'P3']).default('P2'),
   })
@@ -489,6 +504,25 @@ export interface RunComparison {
 
 export type P8CaseStatus = 'PASSED' | 'FAILED' | 'SKIP' | 'ERROR' | 'NOT_RUN';
 
+/** P8 本地话术检查的单组结果：只用于结果页展示，不参与 PI 判定与通过率 */
+export interface P8ScriptCheckGroup {
+  /** 配置的检查项（事实组用 “ / ” 连接展示） */
+  expected: string[];
+  /** 未通过项：包含 / 事实为未命中，禁止为命中 */
+  failed: string[];
+  pass: boolean;
+}
+
+export interface P8ScriptChecks {
+  /** 用例是否配置了任何本地检查项 */
+  configured: boolean;
+  /** 三组全部通过；未配置时也为 true */
+  pass: boolean;
+  contains: P8ScriptCheckGroup;
+  forbidden: P8ScriptCheckGroup;
+  facts: P8ScriptCheckGroup;
+}
+
 export interface P8CaseResultView {
   caseId: string;
   description: string;
@@ -505,6 +539,8 @@ export interface P8CaseResultView {
   raw?: unknown;
   script?: string;
   scriptMeta?: unknown;
+  /** 本地话术检查结果（仅展示，不影响状态 / 通过率） */
+  scriptChecks?: P8ScriptChecks;
 }
 
 export interface P8RunResultView {

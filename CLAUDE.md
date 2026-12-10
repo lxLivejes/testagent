@@ -73,7 +73,7 @@ apps/web/src/
 - `dist/` 是构建产物，只改 `src/`，不要手改。
 - Promptfoo provider（`providers/`）是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
 - 两条评测线并存：对话 Agent（`kind=chat` → Promptfoo → AG-UI/SSE 话术）与 P8 接口测试（`kind=p8` → PI `p8-exec` → `param-query` 轮询取话术）。新增能力不要改动现有 Promptfoo 分支的语义；`runs.executor` 决定执行器，P8 结果组装成与 Promptfoo 同构的 analysis 行以复用趋势/基线/人工判定。
-- P8 链路：批量接口只传 1 条 case（`message_template` + `vars`），完成后按配置 SQL 每 10 秒轮询被测库取话术、最多 10 分钟；`SKIP` 是未判定、不进通过率分母，取不到话术 / 连续 3 次查询失败记 `ERROR`。`p8-exec` 用 Agent 的执行环境 `p8.envCode`，`param-query` 用话术环境 `p8.scriptEnvCode`（未配置回退执行环境）。PI 的 `p8-exec` / `param-query` 免鉴权，只有环境列表需要服务账号登录；环境列表只回传 code/name/mode/enabled/targetDbType。
+- P8 链路：批量接口只传 1 条 case（`message_template` + `vars`），完成后按配置 SQL 每 10 秒轮询被测库取话术、最多 10 分钟；`SKIP` 是未判定、不进通过率分母，取不到话术 / 连续 3 次查询失败记 `ERROR`。`p8-exec` 用 Agent 的执行环境 `p8.envCode`，`param-query` 用话术环境 `p8.scriptEnvCode`（未配置回退执行环境）。PI 的 `p8-exec` / `param-query` 免鉴权，只有环境列表需要服务账号登录；环境列表只回传 code/name/mode/enabled/targetDbType。P8 用例与对话用例共用评测字段（`expected_tool` / `expected_tool_args` / `expected_script_contains` / `forbidden` / `expected_facts`）：拿到话术后本地检查包含 / 禁止 / 关键事实，结果写 `scriptChecks` 仅展示，不改变 PI 四态、通过率与分析维度；P8 没有工具调用元数据，工具字段仅保存配置、暂不判定。
 
 ## 4. 协作与变更纪律
 

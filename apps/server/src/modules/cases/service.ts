@@ -1,4 +1,4 @@
-import type { Kysely, Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
 import {
   P8CaseRecordSchema,
@@ -21,6 +21,10 @@ type CaseRow = Selectable<Database['cases']>;
 
 export interface CaseListQuery extends PaginationQuery {
   suite?: string;
+  /** 名称关键字：P8 的 name、对话用例的 title / query，忽略大小写包含匹配 */
+  q?: string;
+  /** 逗号分隔的标签；任一命中即保留 */
+  tags?: string;
 }
 
 function toCaseItem(row: CaseRow): CaseItem {
@@ -149,6 +153,24 @@ export async function listCases(
   let base = db.selectFrom('cases');
   if (query.suite) base = base.where('suite', '=', query.suite);
 
+  if (query.q) {
+    // 用例名称在不同链路字段不同：P8 写 name，对话用例写 title / query
+    const pattern = `%${query.q}%`;
+    base = base.where((eb) =>
+      eb.or([
+        sql<boolean>`${sql.ref('record')}->>'name' ilike ${pattern}`,
+        sql<boolean>`${sql.ref('record')}->>'title' ilike ${pattern}`,
+        sql<boolean>`${sql.ref('record')}->>'query' ilike ${pattern}`,
+      ]),
+    );
+  }
+
+  const tags = splitList(query.tags);
+  if (tags.length) {
+    // ?| 是 JSONB 数组重叠：只要包含任意一个所选标签就命中
+    base = base.where(sql<boolean>`${sql.ref('record')}->'tags' ?| ${tags}::text[]`);
+  }
+
   const [countRow, rows] = await Promise.all([
     base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),
     base
@@ -166,6 +188,20 @@ export async function listCases(
     page: query.page,
     pageSize: query.pageSize,
   };
+}
+
+/** 标签字典：从 record->'tags' 展开去重；缺少 tags 的用例不产生行 */
+export async function listCaseTags(db: Kysely<Database>, suite?: string): Promise<string[]> {
+  let base = db.selectFrom('cases');
+  if (suite) base = base.where('suite', '=', suite);
+
+  const rows = await base
+    .select(sql<string>`jsonb_array_elements_text(${sql.ref('record')}->'tags')`.as('tag'))
+    .distinct()
+    .orderBy('tag', 'asc')
+    .execute();
+
+  return rows.map((row) => String(row.tag)).filter(Boolean);
 }
 
 async function getCaseRow(

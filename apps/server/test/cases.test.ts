@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeCaseRecord } from '../src/modules/cases/service.js';
+import { normalizeCaseRecord, normalizeP8CaseRecord } from '../src/modules/cases/service.js';
 
 describe('用例 record 归一化', () => {
   it('补默认值并把逗号分隔字符串拆成数组', () => {
@@ -89,5 +89,44 @@ describe('用例 record 归一化', () => {
         expected_facts: 'not-array',
       }),
     ).toThrow('expected_facts');
+  });
+});
+
+describe('P8 用例 record 归一化', () => {
+  const base = {
+    id: 'p8-1',
+    custId: 'C001',
+    txCode: 'LN010013',
+    message: '<REQUEST/>',
+  };
+
+  it('保留与对话用例同名的评测字段', () => {
+    const record = normalizeP8CaseRecord('p8-set', {
+      ...base,
+      expected_tool: ' recommend_collection_script ',
+      expected_tool_args: { customer_id: 'C1' },
+      expected_script_contains: ['还款'],
+      forbidden: ['起诉'],
+      expected_facts: [['逾期 27 天', '逾期27天'], '12,800.00'],
+    });
+
+    expect(record).toMatchObject({
+      id: 'p8-1',
+      suite: 'p8-set',
+      expected_tool: 'recommend_collection_script',
+      expected_tool_args: { customer_id: 'C1' },
+      expected_script_contains: ['还款'],
+      forbidden: ['起诉'],
+      expected_facts: [['逾期 27 天', '逾期27天'], '12,800.00'],
+    });
+  });
+
+  it('评测字段缺省时给空数组，事实结构不合法直接报错', () => {
+    const record = normalizeP8CaseRecord('p8-set', base);
+    expect(record.expected_script_contains).toEqual([]);
+    expect(record.forbidden).toEqual([]);
+    expect(record.expected_facts).toEqual([]);
+
+    expect(() => normalizeP8CaseRecord('p8-set', { ...base, expected_facts: [[1]] })).toThrow();
   });
 });

@@ -3,9 +3,25 @@ import { z } from 'zod';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { ok } from '../../http.js';
 import { assertCaseSetExists } from '../case-sets/service.js';
-import { createCase, deleteCase, listCases, updateCase } from './service.js';
+import { createCase, deleteCase, listCaseTags, listCases, updateCase } from './service.js';
 
 const ListQuerySchema = PaginationQuerySchema.extend({
+  suite: z.string().trim().min(1).optional(),
+  q: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((value) => value || undefined),
+  tags: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((value) => value || undefined),
+});
+
+const TagsQuerySchema = z.object({
   suite: z.string().trim().min(1).optional(),
 });
 
@@ -25,6 +41,12 @@ export function registerCaseRoutes(app: FastifyInstance): void {
   app.get('/api/cases', async (request) => {
     const query = ListQuerySchema.parse(request.query);
     return ok(await listCases(app.db, query));
+  });
+
+  // 静态路由注册在参数路由之前
+  app.get('/api/cases/tags', async (request) => {
+    const query = TagsQuerySchema.parse(request.query);
+    return ok(await listCaseTags(app.db, query.suite));
   });
 
   app.post('/api/cases', async (request, reply) => {

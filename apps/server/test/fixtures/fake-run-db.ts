@@ -315,6 +315,29 @@ class RecordingRunDriver implements Driver {
       const [removed] = this.store.cases.splice(index, 1);
       return { rows: removed ? [{ suite: removed.suite, id: removed.id }] : [] };
     }
+    if (
+      /jsonb_array_elements_text/.test(compiled.sql) &&
+      /from ["']cases["']?/.test(compiled.sql)
+    ) {
+      // 标签字典：展开 record->'tags' 去重，供 GET /api/cases/tags 使用
+      let rows = this.store.cases.slice();
+      const suiteIdx = paramIndex(compiled.sql, 'suite');
+      if (suiteIdx >= 0) {
+        rows = rows.filter((row) => row.suite === String(compiled.parameters[suiteIdx]));
+      }
+      const tags = new Set<string>();
+      for (const row of rows) {
+        const record = (row.record ?? {}) as Record<string, unknown>;
+        if (Array.isArray(record.tags)) {
+          for (const tag of record.tags) tags.add(String(tag));
+        }
+      }
+      return {
+        rows: Array.from(tags)
+          .sort()
+          .map((tag) => ({ tag })),
+      };
+    }
     if (/from ["']cases["']?/.test(compiled.sql)) {
       let rows = this.store.cases.slice();
       const suiteIdx = paramIndex(compiled.sql, 'suite');
@@ -324,6 +347,32 @@ class RecordingRunDriver implements Driver {
       const idIdx = paramIndex(compiled.sql, 'id');
       if (idIdx >= 0) {
         rows = rows.filter((row) => row.id === String(compiled.parameters[idIdx]));
+      }
+      // 名称关键字：P8 name / 对话 title、query，与 ILIKE 一样忽略大小写包含
+      const nameParam = /"record"->>'name' ilike \$(\d+)/i.exec(compiled.sql);
+      if (nameParam) {
+        const keyword = String(compiled.parameters[parseInt(nameParam[1]!, 10) - 1])
+          .replace(/^%|%$/g, '')
+          .toLowerCase();
+        rows = rows.filter((row) => {
+          const record = (row.record ?? {}) as Record<string, unknown>;
+          return ['name', 'title', 'query'].some((key) =>
+            String(record[key] ?? '')
+              .toLowerCase()
+              .includes(keyword),
+          );
+        });
+      }
+      // 标签：?| 任一命中
+      const tagsParam = /->'tags'\s*\?\|[^$]*\$(\d+)/i.exec(compiled.sql);
+      if (tagsParam) {
+        const wanted = compiled.parameters[parseInt(tagsParam[1]!, 10) - 1];
+        const selected = Array.isArray(wanted) ? wanted.map(String) : [];
+        rows = rows.filter((row) => {
+          const record = (row.record ?? {}) as Record<string, unknown>;
+          const tags = Array.isArray(record.tags) ? record.tags.map(String) : [];
+          return tags.some((tag) => selected.includes(tag));
+        });
       }
       if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
       if (/max\(/i.test(compiled.sql)) {

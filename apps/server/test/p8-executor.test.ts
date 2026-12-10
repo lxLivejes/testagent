@@ -318,6 +318,85 @@ describe('P8 执行器', () => {
     expect(calls[0]!.cases[0]!.vars).toEqual({ custId: 'C001' });
   });
 
+  it('本地检查只写入结果明细，不改变 PI 四态与通过率', async () => {
+    const store = makeStore();
+    store.cases[0]!.record = {
+      ...(store.cases[0]!.record as Record<string, unknown>),
+      expected_script_contains: ['还款', '不存在的词'],
+      forbidden: ['起诉', '减免'],
+      expected_facts: [['逾期 27 天', '逾期27天'], ['12,800.00'], ['本金']],
+    };
+    const db = makeFakeRunDb(store);
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      paramQuery: vi.fn(async () => ({
+        success: true,
+        results: [
+          {
+            table: 't_call',
+            select_col: ['script_content'],
+            row_count: 1,
+            rows: [
+              {
+                script_content: '您的借款已逾期27天，当前应还12,800.00元，请立即安排还款。',
+              } as Record<string, unknown>,
+            ],
+          },
+        ],
+      })),
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => resultFor(input, 'PASSED')),
+    });
+
+    const outcome = await executeP8Run({
+      db,
+      run: makeRun({ case_ids: ['c1'] }),
+      agentConfig: agentConfig(),
+      writer: makeWriter(),
+      isCancelled: async () => false,
+    });
+
+    const result = outcome.results[0]!;
+    // 本地检查失败不改变 PI 判定与通过率
+    expect(result.status).toBe('PASSED');
+    expect(result.success).toBe(true);
+    expect(outcome.summary).toMatchObject({ passed: 1, failed: 0, passRate: 1 });
+    expect(result.scriptChecks).toMatchObject({
+      configured: true,
+      pass: false,
+      contains: { failed: ['不存在的词'], pass: false },
+      forbidden: { failed: [], pass: true },
+      facts: { failed: ['本金'], pass: false },
+    });
+    // 事实组按 “ / ” 展开，便于结果页直接展示
+    expect(result.scriptChecks?.facts.expected).toEqual([
+      '逾期 27 天 / 逾期27天',
+      '12,800.00',
+      '本金',
+    ]);
+    // 明细随 payload 落库，供结果页展示
+    const payload = outcome.payload as { results: Array<{ scriptChecks?: unknown }> };
+    expect(payload.results[0]?.scriptChecks).toMatchObject({ configured: true, pass: false });
+  });
+
+  it('未配置本地检查项时不打扰结果展示', async () => {
+    const db = makeFakeRunDb(makeStore());
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      paramQuery: vi.fn(async () => scriptResult()),
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => resultFor(input, 'PASSED')),
+    });
+
+    const outcome = await executeP8Run({
+      db,
+      run: makeRun({ case_ids: ['c1'] }),
+      agentConfig: agentConfig(),
+      writer: makeWriter(),
+      isCancelled: async () => false,
+    });
+
+    expect(outcome.results[0]?.scriptChecks).toMatchObject({ configured: false, pass: true });
+  });
+
   it('PI 调用抛错时整轮失败，后续用例占位 NOT_RUN', async () => {
     const db = makeFakeRunDb(makeStore());
     setPiClientForTests({

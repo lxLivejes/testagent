@@ -521,6 +521,61 @@ describe('运行接口契约（fake db）', () => {
     expect(data.total).toBe(data.items.length);
   });
 
+  it('用例列表支持名称与标签筛选', async () => {
+    store.cases[0]!.record = { query: '逾期多少天', title: '逾期天数', tags: ['催收', '高频'] };
+    store.cases[1]!.record = { query: '减免政策', name: '减免咨询', tags: ['减免'] };
+    store.cases[2]!.record = { query: '其他问题', title: '其他', tags: ['催收'] };
+
+    const byName = await app.inject({
+      method: 'GET',
+      url: `/api/cases?q=${encodeURIComponent('减免')}&pageSize=100`,
+    });
+    expect(byName.statusCode).toBe(200);
+    expect(byName.json().data.items.map((item: { id: string }) => item.id)).toEqual(['col-2']);
+    expect(byName.json().data.total).toBe(1);
+
+    // 名称关键字同时覆盖对话用例的 query
+    const byQuery = await app.inject({
+      method: 'GET',
+      url: `/api/cases?q=${encodeURIComponent('逾期')}&pageSize=100`,
+    });
+    expect(byQuery.json().data.items.map((item: { id: string }) => item.id)).toEqual(['col-1']);
+
+    // 标签任一命中
+    const byTag = await app.inject({
+      method: 'GET',
+      url: `/api/cases?tags=${encodeURIComponent('催收')}&pageSize=100`,
+    });
+    expect(byTag.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'col-1',
+      'col-3',
+    ]);
+
+    const byAnyTag = await app.inject({
+      method: 'GET',
+      url: `/api/cases?tags=${encodeURIComponent('减免,催收')}&pageSize=100`,
+    });
+    expect(byAnyTag.json().data.total).toBe(3);
+
+    // 名称与标签同时生效取交集
+    const combined = await app.inject({
+      method: 'GET',
+      url: `/api/cases?q=${encodeURIComponent('其他')}&tags=${encodeURIComponent('催收')}&pageSize=100`,
+    });
+    expect(combined.json().data.items.map((item: { id: string }) => item.id)).toEqual(['col-3']);
+  });
+
+  it('标签字典接口去重返回可用标签', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/api/cases/tags?suite=collection-agent',
+    });
+    expect(res.statusCode).toBe(200);
+    const tags = res.json().data as string[];
+    expect(tags).toHaveLength(3);
+    expect(tags).toEqual(expect.arrayContaining(['催收', '减免', '高频']));
+  });
+
   it('运行列表按 case_ids 汇总当前用例库标签并去重', async () => {
     store.cases[0]!.record = { query: 'q', forbidden: [], tags: ['fraud', 'phone'] };
     store.cases[1]!.record = { query: 'q', forbidden: [], tags: ['fraud', 'strategy'] };

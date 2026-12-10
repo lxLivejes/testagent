@@ -9,7 +9,12 @@
 
 import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
-import type { AgentConfig, P8CaseRecord, RunAnalysisSnapshot } from '@testagent/shared';
+import type {
+  AgentConfig,
+  P8CaseRecord,
+  P8ScriptChecks,
+  RunAnalysisSnapshot,
+} from '@testagent/shared';
 import { P8CaseRecordSchema } from '@testagent/shared';
 import {
   getPiClient,
@@ -43,6 +48,8 @@ export interface P8CaseResult {
   /** P3 接入 param-query 后填充 */
   script?: string;
   scriptMeta?: unknown;
+  /** 本地话术检查结果：仅展示，不改变 PI 四态 / 通过率 / 分析维度 */
+  scriptChecks?: P8ScriptChecks;
 }
 
 export interface P8RunOutcome {
@@ -91,6 +98,64 @@ function templateOf(record: P8CaseRecord): {
     return { messageTemplate: '{{body}}', vars: { ...record.vars, body: record.message } };
   }
   return { messageTemplate: record.messageTemplate ?? '', vars: record.vars };
+}
+
+function normalizeText(value: string): string {
+  return value.replace(/\s+/g, '');
+}
+
+/** 关键事实命中口径与 runs/config.ts 的 factsAsserter 保持一致（忽略空白，数字做前后缀容错） */
+function hasFact(text: string, fact: string): boolean {
+  const normalizedFact = normalizeText(fact);
+  if (!normalizedFact) return true;
+  const normalizedText = normalizeText(text);
+  if (normalizedText.includes(normalizedFact)) return true;
+  const match = normalizedFact.match(/^(.*?)(\d[\d,.]*)(.*)$/);
+  if (!match) return false;
+  const prefix = match[1]!;
+  const num = match[2]!;
+  const suffix = match[3]!;
+  let index = normalizedText.indexOf(num);
+  while (index >= 0) {
+    const before = normalizedText.slice(Math.max(0, index - 20), index);
+    const after = normalizedText.slice(index + num.length, index + num.length + 10);
+    if ((!prefix || before.includes(prefix)) && (!suffix || after.includes(suffix))) {
+      return true;
+    }
+    index = normalizedText.indexOf(num, index + 1);
+  }
+  return false;
+}
+
+/**
+ * 本地话术检查：包含 / 禁止 / 关键事实。
+ * 只随运行明细落库用于结果页展示，不参与 PI 四态、通过率与分析评分；
+ * 工具调用在 P8 链路没有元数据，字段仅保存配置，不在此判定。
+ */
+export function checkScript(record: P8CaseRecord, script: string): P8ScriptChecks {
+  const contains = record.expected_script_contains;
+  const missedContains = contains.filter((item) => !script.includes(item));
+  const forbidden = record.forbidden;
+  const hitForbidden = forbidden.filter((item) => script.includes(item));
+
+  const factGroups = record.expected_facts.map((fact) => (Array.isArray(fact) ? fact : [fact]));
+  const factLabels = factGroups.map((group) => group.join(' / '));
+  const missedFacts: string[] = [];
+  factGroups.forEach((group, index) => {
+    if (!group.some((item) => hasFact(script, item))) missedFacts.push(factLabels[index]!);
+  });
+
+  const configured = contains.length > 0 || forbidden.length > 0 || factGroups.length > 0;
+  const containsPass = missedContains.length === 0;
+  const forbiddenPass = hitForbidden.length === 0;
+  const factsPass = missedFacts.length === 0;
+  return {
+    configured,
+    pass: containsPass && forbiddenPass && factsPass,
+    contains: { expected: [...contains], failed: missedContains, pass: containsPass },
+    forbidden: { expected: [...forbidden], failed: hitForbidden, pass: forbiddenPass },
+    facts: { expected: factLabels, failed: missedFacts, pass: factsPass },
+  };
 }
 
 function analysisRow(
@@ -331,6 +396,8 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
 
         if (polled.state === 'ready') {
           result.script = polled.script;
+          // 只算展示用的本地检查，不碰 status / success / analysis
+          result.scriptChecks = checkScript(record, polled.script);
         } else if (polled.state === 'cancelled') {
           cancelled = true;
         } else {
