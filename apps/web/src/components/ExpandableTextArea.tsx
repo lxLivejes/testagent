@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ChangeEvent } from 'react';
 import { Button, Input, Modal, Tooltip } from 'antd';
+import ModalFooter from './ModalFooter';
 
 /**
  * 带放大编辑入口的文本域。
@@ -72,7 +73,7 @@ export default function ExpandableTextArea({
         width={900}
         destroyOnHidden
         onCancel={() => setOpen(false)}
-        footer={<Button onClick={() => setOpen(false)}>关闭</Button>}
+        footer={<ModalFooter cancelText="关闭" confirmText="" onCancel={() => setOpen(false)} />}
       >
         <Input.TextArea
           value={value}

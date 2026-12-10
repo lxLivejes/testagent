@@ -15,6 +15,7 @@ import {
 } from 'antd';
 import type { AgentInput, AgentKind, AgentPublic } from '@testagent/shared';
 import { api } from '../api';
+import ModalFooter from './ModalFooter';
 
 interface AgentFormValues {
   name: string;
@@ -78,15 +79,18 @@ export default function AgentConfigPanel() {
   const [form] = Form.useForm<AgentFormValues>();
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<AgentPublic | null>(null);
+  // 环境列表只在「打开弹窗且确实是 P8」时拉取；用独立状态而不是 watch 表单值，
+  // 因为关闭弹窗不会清空表单，上次选过的 p8 会让新建弹窗首帧误发请求
+  const [envEnabled, setEnvEnabled] = useState(false);
   const agentKind = Form.useWatch('kind', form) ?? 'chat';
 
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
 
-  // 只有 P8 类型 + 弹窗打开时才拉环境列表，避免每次进配置页都依赖 PI
+  // 只有选中 P8（或编辑 P8 Agent）时才拉环境列表，避免每次进配置页都依赖 PI
   const environments = useQuery({
     queryKey: ['pi-environments'],
     queryFn: () => api.piEnvironments(),
-    enabled: open && agentKind === 'p8',
+    enabled: open && envEnabled,
     retry: false,
   });
 
@@ -156,11 +160,7 @@ export default function AgentConfigPanel() {
       title: '类型',
       width: 130,
       render: (_, row) =>
-        row.config.kind === 'p8'
-          ? 'P8 接口测试'
-          : row.config.kind === 'llm'
-            ? '单轮 LLM'
-            : '对话 API',
+        row.config.kind === 'p8' ? 'P8' : row.config.kind === 'llm' ? '单轮 LLM' : '对话 API',
     },
     {
       title: '连接 / 环境',
@@ -194,6 +194,7 @@ export default function AgentConfigPanel() {
             size="small"
             onClick={() => {
               setEditing(row);
+              setEnvEnabled(row.config.kind === 'p8');
               setOpen(true);
             }}
           >
@@ -213,6 +214,11 @@ export default function AgentConfigPanel() {
     },
   ];
 
+  const closeModal = () => {
+    setOpen(false);
+    setEditing(null);
+  };
+
   return (
     <>
       <div className="page-head">
@@ -221,6 +227,7 @@ export default function AgentConfigPanel() {
           type="primary"
           onClick={() => {
             setEditing(null);
+            setEnvEnabled(false);
             setOpen(true);
           }}
         >
@@ -239,14 +246,16 @@ export default function AgentConfigPanel() {
       <Modal
         title={editing ? '编辑 Agent' : '新建 Agent'}
         open={open}
-        onCancel={() => {
-          setOpen(false);
-          setEditing(null);
-        }}
-        onOk={() => form.submit()}
-        confirmLoading={save.isPending}
-        okText="保存"
+        onCancel={closeModal}
         width={560}
+        footer={
+          <ModalFooter
+            confirmText="保存"
+            onCancel={closeModal}
+            onConfirm={() => form.submit()}
+            confirmLoading={save.isPending}
+          />
+        }
       >
         <Form form={form} layout="vertical" onFinish={(values) => save.mutate(values)}>
           <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
@@ -254,10 +263,11 @@ export default function AgentConfigPanel() {
           </Form.Item>
           <Form.Item name="kind" label="Agent 类型" rules={[{ required: true }]}>
             <Select
+              onChange={(value) => setEnvEnabled(value === 'p8')}
               options={[
                 { value: 'chat', label: '对话 API' },
                 { value: 'llm', label: '单轮 LLM（配置待定）' },
-                { value: 'p8', label: 'P8 接口测试（非对话）' },
+                { value: 'p8', label: 'P8' },
               ]}
             />
           </Form.Item>
@@ -315,8 +325,7 @@ export default function AgentConfigPanel() {
                 </Typography.Paragraph>
               ) : null}
               <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
-                P8 接口测试（非对话）：运行时不调用对话 API，而是向 PI
-                发起交易请求，并轮询被测库获取话术。
+                P8：运行时不调用对话 API，而是向 PI 发起交易请求，并轮询被测库获取话术。
               </Typography.Paragraph>
             </>
           ) : agentKind === 'chat' ? (

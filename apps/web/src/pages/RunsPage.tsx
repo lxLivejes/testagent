@@ -13,6 +13,7 @@ import {
   Spin,
   Table,
   Tag,
+  Tooltip,
   Typography,
   type TableProps,
 } from 'antd';
@@ -28,6 +29,7 @@ import type {
 } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
+import ModalFooter from '../components/ModalFooter';
 import PaginationBar from '../components/PaginationBar';
 import ScriptDiff from '../components/ScriptDiff';
 
@@ -221,6 +223,36 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
         ),
     },
     {
+      title: '本地检查',
+      width: 110,
+      render: (_, row) => {
+        const checks = row.scriptChecks;
+        if (!checks || !checks.configured) return '-';
+        if (checks.pass) {
+          return (
+            <Tooltip title="包含 / 禁止 / 关键事实均通过（仅展示，不影响 PI 判定与通过率）">
+              <Tag color="success">通过</Tag>
+            </Tooltip>
+          );
+        }
+        const parts: string[] = ['仅展示，不影响 PI 判定与通过率'];
+        if (checks.contains.failed.length) {
+          parts.push(`缺少必须包含：${checks.contains.failed.join('、')}`);
+        }
+        if (checks.forbidden.failed.length) {
+          parts.push(`命中禁用词：${checks.forbidden.failed.join('、')}`);
+        }
+        if (checks.facts.failed.length) {
+          parts.push(`缺少关键事实：${checks.facts.failed.join('、')}`);
+        }
+        return (
+          <Tooltip title={parts.join('；')}>
+            <Tag color="error">未通过</Tag>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: '错误',
       render: (_, row) =>
         row.error ? (
@@ -268,6 +300,7 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
               {JSON.stringify(
                 {
                   scriptMeta: row.scriptMeta,
+                  scriptChecks: row.scriptChecks,
                   db: row.db,
                   assertions: row.assertions,
                   report: row.report,
@@ -303,13 +336,13 @@ export default function RunsPage() {
   const runs = useQuery({
     queryKey: ['runs', page, pageSize, status],
     queryFn: () => api.runs({ page, pageSize, status }),
-    refetchInterval: 3000,
+    refetchInterval: 5000,
   });
   const detail = useQuery({
     queryKey: ['run', selectedId],
     queryFn: () => api.run(selectedId!),
     enabled: Boolean(selectedId),
-    refetchInterval: 2000,
+    refetchInterval: 5000,
   });
   const analysis = useQuery({
     queryKey: ['run-analysis', selectedId],
@@ -397,11 +430,13 @@ export default function RunsPage() {
     {
       title: '标签',
       dataIndex: 'tags',
-      render: (value: string[] | undefined) => {
-        if (!value?.length) return '-';
+      render: (value: string[] | undefined, row) => {
+        // 旧版本把 P8 评测集 id 默认写成了用例标签，展示时隐藏，避免 UUID 裸露
+        const tags = (value ?? []).filter((tag) => !(row.executor === 'p8' && tag === row.type));
+        if (!tags.length) return '-';
         return (
           <Space size={[0, 4]} wrap>
-            {value.map((tag) => (
+            {tags.map((tag) => (
               <Tag key={tag}>{tag}</Tag>
             ))}
           </Space>
@@ -728,9 +763,14 @@ export default function RunsPage() {
         title="发起评测"
         open={createOpen}
         onCancel={() => setCreateOpen(false)}
-        onOk={() => form.submit()}
-        confirmLoading={createRun.isPending}
-        okText="开始"
+        footer={
+          <ModalFooter
+            confirmText="开始"
+            onCancel={() => setCreateOpen(false)}
+            onConfirm={() => form.submit()}
+            confirmLoading={createRun.isPending}
+          />
+        }
       >
         <Form
           form={form}
@@ -764,7 +804,7 @@ export default function RunsPage() {
               allowClear
               placeholder={
                 isP8
-                  ? '选择 P8 接口测试 Agent'
+                  ? '选择 P8 Agent'
                   : isAguiSuite
                     ? '选择 AG-UI 响应格式的 Agent'
                     : '选择 Agent（Promptfoo 评测必选）'
@@ -926,7 +966,9 @@ export default function RunsPage() {
               open={Boolean(scoreCase)}
               onCancel={() => setScoreCase(null)}
               width={960}
-              footer={<Button onClick={() => setScoreCase(null)}>关闭</Button>}
+              footer={
+                <ModalFooter cancelText="关闭" confirmText="" onCancel={() => setScoreCase(null)} />
+              }
             >
               {!scoreBreakdown ? null : scoreBreakdown.names.length === 0 ? (
                 <Typography.Text type="secondary">指标还没加载完，请稍后再试。</Typography.Text>
@@ -1011,7 +1053,13 @@ export default function RunsPage() {
               open={Boolean(judgeCase)}
               onCancel={() => setJudgeCaseId(null)}
               width={1080}
-              footer={<Button onClick={() => setJudgeCaseId(null)}>关闭</Button>}
+              footer={
+                <ModalFooter
+                  cancelText="关闭"
+                  confirmText=""
+                  onCancel={() => setJudgeCaseId(null)}
+                />
+              }
             >
               {!judgeCase ? null : judgeCase.actualScripts.length === 0 ? (
                 <Typography.Text type="secondary">该运行没有可判定的执行结果。</Typography.Text>

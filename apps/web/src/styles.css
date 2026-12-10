@@ -15,6 +15,13 @@ a {
   cursor: pointer;
 }
 
+:root {
+  /* 取消 / 关闭按钮与右上角 X 的共用色，改色只需改这里 */
+  --ta-cancel: #e6a23c;
+  --ta-cancel-hover: #ebb563;
+  --ta-cancel-active: #cf9236;
+}
+
 .brand {
   display: flex;
   align-items: center;
@@ -23,15 +30,10 @@ a {
 }
 
 .brand-logo {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   width: 34px;
   height: 34px;
   border-radius: 9px;
-  background: #4f46e5;
-  color: #fff;
-  font-weight: 700;
 }
 
 .brand-sub {
@@ -51,7 +53,9 @@ a {
 .page-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 8px 16px;
   margin-bottom: 16px;
 }
 
@@ -91,6 +95,17 @@ a {
   color: #8c8c8c;
 }
 
+/* P8 报文与数据：主表单只留一行摘要，详细字段收进弹窗，避免长文本域挤占排版 */
+.p8-data-summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border: 1px dashed #d9d9d9;
+  border-radius: 6px;
+}
+
 /* 预期 vs 实际话术的并排 diff */
 .script-diff {
   width: 100%;
@@ -128,4 +143,94 @@ a {
 
 .script-diff .diff-empty {
   background: #fafafa;
+}
+
+/* ===== 弹窗 / 抽屉：取消与 X 统一黄底白字（对齐 TestAgent-PI） ===== */
+
+/* 自定义 footer（ModalFooter）与 AntD 默认 footer 都居中、小间距。
+   选择器比 antd 的运行时样式多一层，避免 CSS-in-JS 后注入把布局盖回去 */
+.modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+.ant-modal .ant-modal-footer {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+}
+
+/* AntD 相邻按钮自带 margin，统一交给 gap 控制 */
+.ant-modal .ant-modal-footer > .ant-btn + .ant-btn,
+.ant-popover .ant-popconfirm-buttons > .ant-btn + .ant-btn {
+  margin-inline-start: 0;
+}
+
+.btn-cancel.ant-btn,
+.ant-modal .ant-modal-footer .ant-btn.ant-btn-default,
+.ant-popover .ant-popconfirm-buttons .ant-btn.ant-btn-default {
+  background: var(--ta-cancel);
+  border-color: var(--ta-cancel);
+  color: #fff;
+}
+
+.btn-cancel.ant-btn:not(:disabled):not(.ant-btn-disabled):hover,
+.btn-cancel.ant-btn:not(:disabled):not(.ant-btn-disabled):focus,
+.ant-modal .ant-modal-footer .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-modal .ant-modal-footer .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):focus,
+.ant-popover
+  .ant-popconfirm-buttons
+  .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-popover
+  .ant-popconfirm-buttons
+  .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):focus {
+  background: var(--ta-cancel-hover);
+  border-color: var(--ta-cancel-hover);
+  color: #fff;
+}
+
+.btn-cancel.ant-btn:not(:disabled):not(.ant-btn-disabled):active,
+.ant-modal .ant-modal-footer .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):active,
+.ant-popover
+  .ant-popconfirm-buttons
+  .ant-btn.ant-btn-default:not(:disabled):not(.ant-btn-disabled):active {
+  background: var(--ta-cancel-active);
+  border-color: var(--ta-cancel-active);
+  color: #fff;
+}
+
+.btn-cancel.ant-btn:disabled,
+.ant-modal .ant-modal-footer .ant-btn.ant-btn-default:disabled,
+.ant-popover .ant-popconfirm-buttons .ant-btn.ant-btn-default:disabled {
+  background: var(--ta-cancel-hover);
+  border-color: var(--ta-cancel-hover);
+  color: #fff;
+  opacity: 0.6;
+}
+
+/* 右上角 X：黄底白图标，hover 提亮 */
+button.ant-modal-close,
+button.ant-drawer-close {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 4px;
+  background: var(--ta-cancel);
+  color: #fff;
+  transition: background 0.2s;
+}
+
+button.ant-modal-close:hover,
+button.ant-modal-close:focus,
+button.ant-modal-close:active,
+button.ant-drawer-close:hover,
+button.ant-drawer-close:focus,
+button.ant-drawer-close:active {
+  background: var(--ta-cancel-hover);
+  color: #fff;
 }
