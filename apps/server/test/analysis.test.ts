@@ -11,6 +11,7 @@ interface RowOptions {
   failureReason?: string;
   expectedScript?: string;
   output?: string;
+  providerErrors?: string[];
 }
 
 function makeRow(options: RowOptions): Record<string, unknown> {
@@ -36,9 +37,14 @@ function makeRow(options: RowOptions): Record<string, unknown> {
     },
     response: {
       output: options.output ?? '话术正文',
-      metadata: options.judgeError
-        ? { judge: { error: options.judgeError } }
-        : { judge: { score: 90 } },
+      metadata: {
+        ...(options.judgeError
+          ? { judge: { error: options.judgeError } }
+          : { judge: { score: 90 } }),
+        ...(options.providerErrors
+          ? { errors: options.providerErrors.map((message) => ({ message })) }
+          : {}),
+      },
     },
     gradingResult: {
       pass: options.success ?? true,
@@ -118,6 +124,24 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.quality.byMetric.reference).toBeUndefined();
     expect(analysis.summary.score).toBe(100);
     expect(analysis.cases[0]?.reasons).toContain('judge 失败：judge timeout');
+  });
+
+  it('Provider 流内报错（RUN_ERROR）计入执行错误，不混为断言失败', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        success: false,
+        failureReason: '缺少必须包含：征信',
+        metrics: { tool: 0, facts: 0, boundary: 0 },
+        providerErrors: ['LLM 429: 额度用尽'],
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    expect(analysis.cases[0]).toMatchObject({ passed: 0, failed: 0, errors: 1 });
+    expect(analysis.cases[0]?.attempts[0]?.error).toBe(true);
+    expect(analysis.summary.errorRuns).toBe(1);
   });
 
   it('重复执行合并为 runs / passK / flaky', () => {

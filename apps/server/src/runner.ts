@@ -11,7 +11,11 @@ import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
 import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
 import { analyzePromptfooResult } from './modules/runs/analysis.js';
-import { summarizePromptfooResult, type ResultSummary } from './modules/runs/result.js';
+import {
+  collectExecutionErrors,
+  summarizePromptfooResult,
+  type ResultSummary,
+} from './modules/runs/result.js';
 import type { RunRow } from './modules/runs/service.js';
 import { getJudgePrompt } from './modules/settings/service.js';
 
@@ -297,9 +301,12 @@ class Runner {
       const hasResult = payload !== null;
       const summary: ResultSummary = summarizePromptfooResult(payload);
       const assertFailCount = summary.failed ?? 0;
-      // Provider 调用失败（如目标 Agent 不可达）会以 errors 计数，用例根本没产出可评分输出；
-      // 与断言失败混在一起会误导排障方向，所以分开口径统计
+      // Provider 调用失败（如目标 Agent 额度用尽、不可达）会以 errors 计数，用例根本
+      // 没产出可评分输出；与断言失败混在一起会误导排障方向，所以分开口径统计。
+      // 错误原文一并带出，避免页面只剩「执行错误 1 条」看不出原因。
       const errorCount = summary.errors ?? 0;
+      const executionErrors = collectExecutionErrors(payload);
+      const errorDetail = formatErrorDetail(executionErrors);
       const failedCount = assertFailCount + errorCount;
       // Promptfoo 正常完成的退出码：0（全部通过）或失败用例码（默认 100，可用
       // PROMPTFOO_FAILED_TEST_EXIT_CODE 覆盖）；其他非零码仍按引擎错误处理
@@ -324,7 +331,9 @@ class Runner {
         if (failedCount > 0) {
           const parts: string[] = [];
           if (assertFailCount > 0) parts.push(`断言失败 ${assertFailCount} 条`);
-          if (errorCount > 0) parts.push(`执行错误 ${errorCount} 条`);
+          if (errorCount > 0) {
+            parts.push(`执行错误 ${errorCount} 条${errorDetail ? `：${errorDetail}` : ''}`);
+          }
           errorMessage = parts.join(' / ');
         }
       } else if (outcomeCode !== 0) {
@@ -363,6 +372,11 @@ class Runner {
             })),
           }
         : null;
+
+      // 错误原文写入运行日志，详情页可直接看到根因（如上游模型 429 额度提示）
+      if (errorCount > 0 && errorDetail) {
+        writer.append(`promptfoo: 执行错误 ${errorCount} 条：${errorDetail}\n`);
+      }
 
       await db.transaction().execute(async (trx) => {
         const updated = await trx
@@ -442,6 +456,16 @@ function killProcessGroup(child: ReturnType<typeof spawn>, timeoutMs: number): v
   kill('SIGTERM');
   const timer = setTimeout(() => kill('SIGKILL'), timeoutMs);
   timer.unref?.();
+}
+
+/** 错误详情截断：最多取前 3 条，避免长堆栈撑爆列表与日志 */
+function formatErrorDetail(messages: string[]): string {
+  const detail = messages
+    .slice(0, 3)
+    .map((message) => message.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+    .join('；');
+  return detail.length > 400 ? `${detail.slice(0, 400)}…` : detail;
 }
 
 async function safeReadJson(filePath: string): Promise<unknown | null> {

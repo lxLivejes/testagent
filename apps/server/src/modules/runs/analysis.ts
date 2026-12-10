@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { BaselineDiff, BaselineDiffStatus, RunComparison } from '@testagent/shared';
+import { isExecutionErrorRow } from './result.js';
 
 /**
  * Promptfoo result.json 评分分析（移植自 eval-external/server/analysis.js）。
@@ -105,12 +106,8 @@ function caseMeta(row: Json): CaseMeta {
 }
 
 /** Promptfoo 会把断言失败也写进 row.error；有 gradingResult 时按业务失败算 */
-function isErrorRow(row: Json): boolean {
-  const response = isObject(row.response) ? row.response : {};
-  if (response.error) return true;
-  if (row.error && !row.gradingResult) return true;
-  return false;
-}
+// 执行错误判定与 result.ts 共用：Provider 报错（含 AG-UI RUN_ERROR）不算断言失败
+const isErrorRow = isExecutionErrorRow;
 
 const SCRIPT_START = '【话术正文】';
 const SCRIPT_END = '【话术正文结束】';

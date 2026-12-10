@@ -220,7 +220,52 @@ describe('Promptfoo Runner', () => {
       .selectAll()
       .where('id', '=', 'run-provider-error')
       .executeTakeFirst();
-    expect(finished?.error).toBe('执行错误 1 条');
+    expect(finished?.error).toBe('执行错误 1 条：TypeError: fetch failed');
+    expect(finished?.summary).toMatchObject({ total: 1, passed: 0, failed: 0, errors: 1 });
+  });
+
+  it('Provider 流内报错（如 429）：从断言失败中拆出执行错误，并带出原始错误', async () => {
+    // AG-UI 的 RUN_ERROR 让输出为空，断言照跑照挂，Promptfoo 会记成 failures；
+    // 按 provider 元数据识别为执行错误，错误原文写进说明，避免误读成话术不合格。
+    const QUOTA_RESULT = {
+      summary: { total: 1, passed: 0, failed: 1, errors: 0, passRate: 0 },
+      stats: { successes: 0, failures: 1, errors: 0 },
+      results: [
+        {
+          id: '1',
+          success: false,
+          error: '缺少必须包含：征信',
+          response: {
+            output: '',
+            metadata: {
+              errors: [
+                {
+                  message:
+                    'LLM 429: {"error":{"message":"您已达到每周/每月使用上限","code":"1310"}}',
+                },
+              ],
+            },
+          },
+          gradingResult: { pass: false, score: 0, reason: '缺少必须包含：征信' },
+        },
+      ],
+    };
+    process.env.FAKE_PROMPTFOO_EXIT_CODE = '100';
+    process.env.FAKE_PROMPTFOO_RESULT = JSON.stringify(QUOTA_RESULT);
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-quota'));
+    runner.submit('run-quota');
+    expect(await waitForStatus(db, 'run-quota')).toBe('succeeded');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-quota')
+      .executeTakeFirst();
+    expect(finished?.error).toBe(
+      '执行错误 1 条：LLM 429: {"error":{"message":"您已达到每周/每月使用上限","code":"1310"}}',
+    );
     expect(finished?.summary).toMatchObject({ total: 1, passed: 0, failed: 0, errors: 1 });
   });
 

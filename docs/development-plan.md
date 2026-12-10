@@ -125,7 +125,8 @@
   - 原始结果写入 `run_results.result`（JSONB）。
 - 状态规则（运行状态表示平台侧执行结果，评测结论看 summary）：
   - 结果 JSON 已产出（退出码 0 或失败用例码，默认 100，可用 `PROMPTFOO_FAILED_TEST_EXIT_CODE` 覆盖）→ `succeeded`；
-    用例 `failed / errors` 只写入 `summary`，`error` 说明为 `断言失败 N 条 / 执行错误 M 条`；
+    用例 `failed / errors` 只写入 `summary`，`error` 说明为 `断言失败 N 条 / 执行错误 M 条：<原始错误>`；
+    Provider 元数据里的执行错误（含 AG-UI `RUN_ERROR`）按行归入 `errors`，不混作断言失败；
   - 超时、子进程错误、结果缺失或异常退出码 → `failed`；
   - 用户取消 → `cancelled`。
 - 新增迁移 `002_promptfoo_runs.sql`：
