@@ -185,8 +185,14 @@ function expectedFactsFromRows(
 function ExpectedFactsField() {
   return (
     <Form.Item
-      label="预期事实"
-      extra="一行一组，组内多个写法用逗号、顿号或竖线分隔，任一命中即可；备注仅用于说明，不参与判定。"
+      label={
+        <span>
+          预期事实
+          <Typography.Text type="secondary" className="form-label-extra">
+            一行一组，组内多个写法用逗号、顿号或竖线分隔，任一命中即可；备注仅用于说明，不参与判定。
+          </Typography.Text>
+        </span>
+      }
     >
       <Form.List name="expectedFacts">
         {(fields, { add, remove }) => (
@@ -210,7 +216,9 @@ function ExpectedFactsField() {
                 </Col>
               </Row>
             ))}
-            <Button onClick={() => add({ items: '', remark: '' })}>新增事实</Button>
+            <Button type="primary" onClick={() => add({ items: '', remark: '' })}>
+              新增事实
+            </Button>
           </Space>
         )}
       </Form.List>
@@ -1059,10 +1067,15 @@ export default function CasesPage() {
                         </Row>
                       ))}
                       <Space wrap>
-                        <Button onClick={() => add({ key: '', value: '', remark: '' })}>
+                        <Button
+                          type="primary"
+                          onClick={() => add({ key: '', value: '', remark: '' })}
+                        >
                           新增参数
                         </Button>
-                        <Button onClick={fillTestDataFromDeal}>从交易配置提取参数</Button>
+                        <Button type="primary" onClick={fillTestDataFromDeal}>
+                          从交易配置提取参数
+                        </Button>
                       </Space>
                       {p8MissingParams.length ? (
                         <Typography.Text type="warning">
