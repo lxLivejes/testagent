@@ -195,6 +195,30 @@ async function postJson(baseUrl, p, body, token, timeoutMs = 30000, extraHeaders
   return json;
 }
 
+/** 单个用例记录的原始流上限；防止 result.json 被长思考流撑爆 */
+const MAX_STREAM_CHARS = 512_000;
+
+function createStreamRecorder(limit = MAX_STREAM_CHARS) {
+  let text = '';
+  let truncated = false;
+  return {
+    append(chunk) {
+      if (truncated) return;
+      const value = String(chunk ?? '');
+      const remaining = limit - text.length;
+      if (value.length > remaining) {
+        text += value.slice(0, remaining);
+        truncated = true;
+      } else {
+        text += value;
+      }
+    },
+    result() {
+      return { text, truncated };
+    },
+  };
+}
+
 /** 支持 "a.b.0.c" / "$.a.b" 形式的取值路径 */
 function getPath(value, p) {
   if (!p) return undefined;
@@ -219,4 +243,5 @@ module.exports = {
   authHeaders,
   apiUrl,
   getPath,
+  createStreamRecorder,
 };

@@ -33,6 +33,18 @@ describe('chat-stream provider', () => {
             done: false,
           },
           { delta: '你好！', id: 'master_agent:text', type: 'thinking', done: false },
+          {
+            delta: '\n_one_Agent 调用工具: list_files\n',
+            id: 'one_agent:tool:call_1',
+            type: 'thinking',
+            done: false,
+          },
+          {
+            delta: '[one_agent 调用工具: load_skill_through_path]',
+            id: 'one_agent:tool:call_2',
+            type: 'thinking',
+            done: false,
+          },
           { delta: '你好，', id: 'answer:text', type: 'answer', done: false },
           { delta: '我是助手。', id: 'answer:text', type: 'answer', done: true },
         ]),
@@ -60,6 +72,18 @@ describe('chat-stream provider', () => {
     // mode=api 会改变目标接口的回答风格，留空时必须不发送
     expect(body).not.toHaveProperty('mode');
     expect(String(body.conversationId)).toMatch(/^[0-9a-f-]{36}$/);
+
+    // thinking 文本里的工具调用转成 metadata.toolCalls（流里没有参数）
+    expect(result.metadata.toolCalls).toEqual([
+      { id: 'one_agent:tool:call_1', name: 'list_files', args: {} },
+      { id: 'one_agent:tool:call_2', name: 'load_skill_through_path', args: {} },
+    ]);
+    // 请求体与原始流写入 metadata，供运行详情回看
+    expect(result.metadata.url).toBe('http://agent.local/api/chat/stream');
+    expect(result.metadata.request).toMatchObject({ message: '你好' });
+    expect(result.metadata.responseStatus).toBe(200);
+    expect(result.metadata.stream).toContain('调用工具: list_files');
+    expect(result.metadata.streamTruncated).toBe(false);
   });
 
   it('兼容标准 SSE：event: chunk + content 仍按原口径拼接', async () => {

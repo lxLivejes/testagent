@@ -175,6 +175,7 @@ PUT    /api/runs/:id/verdicts   { caseId, runIndex, verdict: pass|fail|null } �
 POST   /api/runs/:id/baseline   用完整 suite 运行设置/覆盖基线
 DELETE /api/runs/:id
 GET    /api/runs/:id/config     Promptfoo 生成配置（含 prompts/providers/tests，不含密钥）
+GET    /api/runs/:id/streams    请求与流式输出（按用例 / 轮次；旧运行返回空列表）
 
 GET    /api/agents
 POST   /api/agents               { name, config }
@@ -210,7 +211,8 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **元数据、日志、结果都在 PG**：`agents / runs / cases / baselines / run_results / run_configs / run_logs / app_settings`。单次结果只有几百 KB，暂不拆对象存储。
 - **配置页**：Agent 连接/鉴权配置与 LLM judge 提示词统一放在「配置」页；提示词存 `app_settings`，未保存时使用内置默认值，删除即恢复默认。
 - **Agent 密钥**：密码/token 存在 `agents.config`，列表接口只返回 `hasPassword / hasToken`；编辑时留空表示沿用。
-- **对话 Agent 请求/响应**：SSE provider 同时兼容标准 `event: chunk` + `content` 和 `data.type` 事件（`type=answer` 累积 `delta`，`thinking` 等忽略，事件间可以没有空行）；Agent 表单的「mode 字段」留空时不发送 `mode`（部分接口会按 mode 改变回答风格），开启「每次请求生成 conversationId」后每个用例使用新的 UUID。额外请求字段可通过 `config.request.extraBody` 写入。
+- **对话 Agent 请求/响应**：SSE provider 同时兼容标准 `event: chunk` + `content` 和 `data.type` 事件（`type=answer` 累积 `delta`，`thinking` 等忽略，事件间可以没有空行）；`thinking` 事件 id 含 `:tool:` 时，从 `调用工具: <name>` 标记解析工具名写入 `metadata.toolCalls`（流里没有参数）。Agent 表单的「mode 字段」留空时不发送 `mode`（部分接口会按 mode 改变回答风格），开启「每次请求生成 conversationId」后每个用例使用新的 UUID。额外请求字段可通过 `config.request.extraBody` 写入。
+- **请求与流式输出留痕**：provider 把请求 URL / 请求体 / HTTP 状态 / 原始 SSE 流写入结果的 `response.metadata`（单个用例最多记录 512,000 字符，超出标记截断）；运行详情「设为基线」右侧的「请求与流式输出」弹窗按用例 / 轮次浏览。
 - **Agent 类型**：`config.kind = chat`（对话 API，现有评测链路）、`llm`（单轮 LLM，配置项待定，仅记录类型，暂不参与评测）或 `p8`（P8 接口测试，非对话）。P8 绑定执行环境 `p8.envCode`（p8-exec 发报文/埋数）与可选的话术环境 `p8.scriptEnvCode`（param-query 查话术；留空回退执行环境）。未设置 `kind` 的历史配置按 `chat` 处理。P8 Agent 的环境在保存时校验 PI 环境列表，环境不存在/停用直接 400；PI 不可用返回 503。
 - **评测集**：`case_sets(id, name, kind, description)`，`kind = promptfoo | p8`；`cases.suite = case_sets.id`，`runs.type = case_sets.id`。迁移 007 预置 `collection-agent`，历史数据口径不变；`runs.executor = promptfoo | p8 | demo` 决定执行器。对话评测集与 P8 评测集都可自由新建：对话评测集的运行配置按用例生成 Promptfoo YAML，Agent 选择不再限制为 AG-UI（内置 `collection-agent` 保持 AG-UI 口径），质量维度沿用默认权重（facts 25 / reference 25 / boundary 10 / tool 5）。
 - **P8 执行**：`runs.executor = p8` 时 Runner 逐条调用 PI `POST /api/p8-exec`（`cases` 只放 1 条，报文模板为 `{{body}}` + vars），映射 `PASSED / FAILED / SKIP / ERROR`；结果同时组装成与 Promptfoo 同构的 analysis 行，复用趋势、基线与人工判定。请求已发出才轮询话术；`SKIP` 不进分析。PI 调用超时/参数错误不重试（非幂等），整轮记 failed。P8 用例可配置与对话用例同名的评测字段（`expected_tool` / `expected_tool_args` / `expected_script_contains` / `forbidden` / `expected_facts`；预期事实的备注按索引对齐存 `expected_facts_remarks`，仅展示）；拿到话术后本地执行包含 / 禁止 / 关键事实检查，结果写入 `scriptChecks` 只在运行详情展示，不改变 PI 四态、通过率与分析维度；工具调用在 P8 链路没有元数据，字段仅保存配置、暂不判定。PI 批量结果里的 `serial_num`（平台生成的报文流水号，模板无流水号标签 / 埋数失败时缺省）透传为 `serialNum`，运行详情 P8 明细表以「流水号」列展示（26 位定长、可复制），空值显示 `-`。

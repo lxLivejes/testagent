@@ -20,6 +20,7 @@ import type {
   PiEnvironmentList,
   Run,
   RunAnalysisResponse,
+  RunStreamsResponse,
   ScriptQuerySettings,
   ScriptQuerySettingsInput,
   SetRunVerdictInput,
@@ -96,6 +97,8 @@ export const api = {
   runConfig: (id: string) => requestText(`/api/runs/${encodeURIComponent(id)}/config`),
   runAnalysis: (id: string) =>
     request<RunAnalysisResponse>(`/api/runs/${encodeURIComponent(id)}/analysis`),
+  runStreams: (id: string) =>
+    request<RunStreamsResponse>(`/api/runs/${encodeURIComponent(id)}/streams`),
   runResult: (id: string) => request<P8RunResultView>(`/api/runs/${encodeURIComponent(id)}/result`),
   setRunVerdict: (id: string, input: SetRunVerdictInput) =>
     request<SetRunVerdictInput>(`/api/runs/${encodeURIComponent(id)}/verdicts`, {

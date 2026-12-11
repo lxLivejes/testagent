@@ -408,6 +408,68 @@ describe('运行接口契约（fake db）', () => {
     expect(removed.json().data.type).toBe('collection-agent');
   });
 
+  it('请求与流式输出接口返回 provider 记录的请求与原始流', async () => {
+    store.runs.push({
+      id: 'run-streams',
+      seq: 4,
+      type: 'collection-agent',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: ['col-1'],
+      engine: 'promptfoo',
+      executor: 'promptfoo',
+      summary: null,
+      error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      started_at: null,
+      finished_at: null,
+    });
+    (store.runResults ??= []).push({
+      run_id: 'run-streams',
+      result: {
+        results: {
+          results: [
+            {
+              testCase: {
+                description: 'col-1 用例',
+                metadata: { id: 'col-1', suite: 'collection-agent' },
+              },
+              response: {
+                metadata: {
+                  url: 'http://agent.local/api/chat/stream',
+                  request: { message: '你好', conversationId: 'c-1' },
+                  responseStatus: 200,
+                  stream: 'data:{"type":"answer","delta":"你好"}\n',
+                  streamTruncated: false,
+                },
+              },
+            },
+          ],
+        },
+      },
+      created_at: new Date(),
+    });
+
+    const res = await app.inject({ method: 'GET', url: '/api/runs/run-streams/streams' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.items).toEqual([
+      {
+        caseId: 'col-1',
+        description: 'col-1 用例',
+        attemptIndex: 0,
+        url: 'http://agent.local/api/chat/stream',
+        request: { message: '你好', conversationId: 'c-1' },
+        responseStatus: 200,
+        stream: 'data:{"type":"answer","delta":"你好"}\n',
+        truncated: false,
+      },
+    ]);
+  });
+
   it('人工判定：按执行保存、未判定不计入、可清除', async () => {
     const row = {
       success: true,

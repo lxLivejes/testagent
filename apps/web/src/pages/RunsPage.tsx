@@ -12,6 +12,7 @@ import {
   Space,
   Spin,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -356,6 +357,7 @@ export default function RunsPage() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
   const [judgeCaseId, setJudgeCaseId] = useState<string | null>(null);
+  const [streamsOpen, setStreamsOpen] = useState(false);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
@@ -397,6 +399,13 @@ export default function RunsPage() {
       Boolean(selectedId) &&
       detail.data?.executor === 'p8' &&
       ['succeeded', 'failed'].includes(detail.data?.status ?? ''),
+    retry: false,
+  });
+
+  const streams = useQuery({
+    queryKey: ['run-streams', selectedId],
+    queryFn: () => api.runStreams(selectedId!),
+    enabled: Boolean(selectedId) && streamsOpen,
     retry: false,
   });
 
@@ -907,6 +916,7 @@ export default function RunsPage() {
           setSelectedId(null);
           setScoreCase(null);
           setJudgeCaseId(null);
+          setStreamsOpen(false);
         }}
         width={1100}
         title={`运行详情 ${detail.data ? formatRunNumber(detail.data.seq) : ''}`}
@@ -961,6 +971,11 @@ export default function RunsPage() {
                   >
                     设为基线
                   </Button>
+                  {detail.data.engine === 'promptfoo' ? (
+                    <Button size="small" onClick={() => setStreamsOpen(true)}>
+                      请求与流式输出
+                    </Button>
+                  ) : null}
                 </Space>
                 {Object.keys(analysisData.analysis.quality.weights).length ? (
                   <Typography.Text type="secondary">
@@ -1209,6 +1224,63 @@ export default function RunsPage() {
                     );
                   })}
                 </Space>
+              )}
+            </Modal>
+            <Modal
+              title="请求与流式输出"
+              open={streamsOpen}
+              onCancel={() => setStreamsOpen(false)}
+              width={1080}
+              footer={
+                <ModalFooter
+                  cancelText="关闭"
+                  confirmText=""
+                  onCancel={() => setStreamsOpen(false)}
+                />
+              }
+            >
+              {streams.isLoading ? (
+                <Spin />
+              ) : streams.isError ? (
+                <Typography.Text type="danger">
+                  加载失败：{streams.error?.message ?? '未知错误'}
+                </Typography.Text>
+              ) : !streams.data?.items.length ? (
+                <Typography.Text type="secondary">
+                  该运行没有记录请求 / 流式输出（历史运行或非对话评测）。
+                </Typography.Text>
+              ) : (
+                <Tabs
+                  items={streams.data.items.map((item) => ({
+                    key: `${item.caseId}:${item.attemptIndex}`,
+                    label: `${item.caseId}${
+                      item.attemptIndex > 0 ? ` · 第 ${item.attemptIndex + 1} 次` : ''
+                    }`,
+                    children: (
+                      <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                        <div>
+                          <Typography.Text strong>请求</Typography.Text>
+                          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                            {item.responseStatus !== null ? `HTTP ${item.responseStatus}` : ''}{' '}
+                            {item.url ?? ''}
+                          </Typography.Text>
+                          <pre className="cell">{JSON.stringify(item.request, null, 2)}</pre>
+                        </div>
+                        <div>
+                          <Typography.Text strong>流式输出</Typography.Text>
+                          {item.truncated ? (
+                            <Tag color="warning" style={{ marginLeft: 8 }}>
+                              已截断
+                            </Tag>
+                          ) : null}
+                          <pre className="cell" style={{ maxHeight: 480, overflow: 'auto' }}>
+                            {item.stream || '（无记录）'}
+                          </pre>
+                        </div>
+                      </Space>
+                    ),
+                  }))}
+                />
               )}
             </Modal>
           </Space>

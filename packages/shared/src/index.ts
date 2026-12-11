@@ -676,6 +676,24 @@ export interface RunAnalysisResponse {
   comparison: RunComparison | null;
 }
 
+/** 运行详情「请求与流式输出」：按用例/轮次记录 provider 侧请求与原始流 */
+export interface RunStreamItem {
+  caseId: string;
+  description: string;
+  /** 同一用例的第几次执行，0 基 */
+  attemptIndex: number;
+  url: string | null;
+  request: unknown;
+  responseStatus: number | null;
+  stream: string;
+  /** 原始流超过记录上限，尾部已截断 */
+  truncated: boolean;
+}
+
+export interface RunStreamsResponse {
+  items: RunStreamItem[];
+}
+
 /* ── 趋势 ──────────────────────────────────────────────────── */
 
 /** 逐用例摘要：运行完成时随 analysis 一起落库，趋势查询不重算 result.json */

@@ -17,6 +17,7 @@ import {
   getRunConfig,
   getRunLog,
   getRunResult,
+  getRunStreams,
   getRunView,
   listRuns,
   setRunVerdict,
@@ -146,6 +147,11 @@ export function registerRunRoutes(app: FastifyInstance): void {
   app.get('/api/runs/:id/analysis', async (request) => {
     const { id } = ParamsSchema.parse(request.params);
     return ok(await getRunAnalysis(app.db, id));
+  });
+
+  app.get('/api/runs/:id/streams', async (request) => {
+    const { id } = ParamsSchema.parse(request.params);
+    return ok(await getRunStreams(app.db, id));
   });
 
   app.delete('/api/runs/:id', async (request) => {

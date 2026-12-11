@@ -4,6 +4,7 @@ const {
   invalidateToken,
   authHeaders,
   apiUrl,
+  createStreamRecorder,
 } = require('./_client');
 
 function parseBlock(block) {
@@ -144,6 +145,9 @@ module.exports = class AguiStreamProvider {
 
     let token = await resolveToken(cfg);
     const url = apiUrl(cfg.baseUrl, cfg.chatPath || '/agui/run');
+    // 请求体只构建一次：401 重登重试时 threadId / runId 保持不变
+    const input = this.buildInput(prompt);
+    const recorder = createStreamRecorder();
 
     const request = () =>
       fetch(url, {
@@ -154,7 +158,7 @@ module.exports = class AguiStreamProvider {
           ...authHeaders(token),
           ...(cfg.headers || {}),
         },
-        body: JSON.stringify(this.buildInput(prompt)),
+        body: JSON.stringify(input),
         signal: AbortSignal.timeout(cfg.timeoutMs),
       });
 
@@ -246,7 +250,9 @@ module.exports = class AguiStreamProvider {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      const chunk = decoder.decode(value, { stream: true });
+      recorder.append(chunk);
+      buf += chunk;
       let idx;
       while ((idx = buf.indexOf('\n\n')) >= 0) {
         const evt = parseBlock(buf.slice(0, idx));
@@ -324,6 +330,7 @@ module.exports = class AguiStreamProvider {
       }
     }
 
+    const stream = recorder.result();
     return {
       output: script,
       metadata: {
@@ -339,6 +346,11 @@ module.exports = class AguiStreamProvider {
         eventCounts,
         finished,
         judge,
+        url,
+        request: input,
+        responseStatus: res.status,
+        stream: stream.text,
+        streamTruncated: stream.truncated,
       },
     };
   }

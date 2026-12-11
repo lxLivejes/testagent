@@ -6,6 +6,8 @@ import type {
   Run,
   RunCaseVerdict,
   RunComparison,
+  RunStreamItem,
+  RunStreamsResponse,
   SetRunVerdictInput,
   VerdictSummary,
 } from '@testagent/shared';
@@ -410,6 +412,60 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
     baseline: baselineRow ? toBaselineSummary(baselineRow) : null,
     comparison: baselineRecord ? compareAnalysis(analysis, baselineRecord, { partial }) : null,
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** Promptfoo result.json 的两种形态：{ results: [...] } 或 { results: { results: [...] } } */
+function promptfooRows(result: unknown): Record<string, unknown>[] {
+  if (!isRecord(result)) return [];
+  const root = isRecord(result.results) ? result.results : result;
+  return Array.isArray(root.results) ? root.results.filter(isRecord) : [];
+}
+
+/**
+ * 运行详情「请求与流式输出」：读取 provider 写进 Promptfoo metadata 的请求体与原始流。
+ * 按用例 + 轮次返回；旧运行没有记录、P8 / demo 没有 provider 流时返回空列表。
+ */
+export async function getRunStreams(db: Kysely<Database>, id: string): Promise<RunStreamsResponse> {
+  const run = await getRun(db, id);
+  const result = await getRunResult(db, id);
+  if (run.executor === 'p8' || (isRecord(result) && result.kind === 'p8')) return { items: [] };
+
+  const attempts = new Map<string, number>();
+  const items: RunStreamItem[] = [];
+  for (const row of promptfooRows(result)) {
+    const testCase = isRecord(row.testCase) ? row.testCase : {};
+    const metadata = isRecord(testCase.metadata) ? testCase.metadata : {};
+    const caseId = String(metadata.id ?? '').trim();
+    if (!caseId) continue;
+
+    // 先按用例累计轮次，未记录 metadata 的旧运行也不会让后续轮次错位
+    const attemptIndex = attempts.get(caseId) ?? 0;
+    attempts.set(caseId, attemptIndex + 1);
+
+    const response = isRecord(row.response) ? row.response : {};
+    const responseMeta = isRecord(response.metadata) ? response.metadata : {};
+    const request = responseMeta.request ?? null;
+    const stream = typeof responseMeta.stream === 'string' ? responseMeta.stream : '';
+    const url = typeof responseMeta.url === 'string' ? responseMeta.url : null;
+    if (!stream && request === null && !url) continue;
+
+    items.push({
+      caseId,
+      description: String(testCase.description ?? caseId),
+      attemptIndex,
+      url,
+      request,
+      responseStatus:
+        typeof responseMeta.responseStatus === 'number' ? responseMeta.responseStatus : null,
+      stream,
+      truncated: responseMeta.streamTruncated === true,
+    });
+  }
+  return { items };
 }
 
 /** 读取运行生成并入库的 Promptfoo 配置（text/plain 接口使用） */

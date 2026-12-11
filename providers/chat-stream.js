@@ -5,6 +5,7 @@ const {
   authHeaders,
   apiUrl,
   getPath,
+  createStreamRecorder,
 } = require('./_client');
 
 /**
@@ -31,6 +32,10 @@ function isCompleteJson(lines) {
  *
  * 可通过 Agent 配置改：路径、鉴权、请求字段、响应格式（sse/json）、
  * 事件名、答案/工具调用字段；支持一次性 JSON 接口。
+ *
+ * 部分接口把工具调用混在 thinking 文本里（id 含 :tool:，delta 形如
+ * 「调用工具: list_files」），这里一并解析进 metadata.toolCalls（只有工具名）。
+ * 请求体与原始流写入 metadata，供运行详情回看。
  */
 module.exports = class ChatStreamProvider {
   constructor(options = {}) {
@@ -62,6 +67,9 @@ module.exports = class ChatStreamProvider {
     let token = await resolveToken(cfg);
     const url = apiUrl(cfg.baseUrl, cfg.chatPath || '/api/chat/stream');
     const format = cfg.response.format === 'json' ? 'json' : 'sse';
+    // 请求体只构建一次：401 重登重试时 conversationId 等字段保持不变
+    const body = this.buildBody(prompt, cfg);
+    const recorder = createStreamRecorder();
 
     const request = () =>
       fetch(url, {
@@ -72,7 +80,7 @@ module.exports = class ChatStreamProvider {
           ...authHeaders(token),
           ...(cfg.headers || {}),
         },
-        body: JSON.stringify(this.buildBody(prompt, cfg)),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(cfg.timeoutMs),
       });
 
@@ -90,6 +98,8 @@ module.exports = class ChatStreamProvider {
 
     if (format === 'json') {
       const text = await res.text();
+      recorder.append(text);
+      const stream = recorder.result();
       let json;
       try {
         json = JSON.parse(text);
@@ -108,6 +118,11 @@ module.exports = class ChatStreamProvider {
           toolResults: Array.isArray(toolResults) ? toolResults : [],
           errors: [],
           raw: answer === undefined ? json : undefined,
+          url,
+          request: body,
+          responseStatus: res.status,
+          stream: stream.text,
+          streamTruncated: stream.truncated,
         },
       };
     }
@@ -125,6 +140,7 @@ module.exports = class ChatStreamProvider {
     const toolCalls = [];
     const toolResults = [];
     const errors = [];
+    const toolTexts = new Map();
     let eventName = 'message';
     let dataLines = [];
 
@@ -144,6 +160,15 @@ module.exports = class ChatStreamProvider {
       } else if (type === toolCallEvent) toolCalls.push(evt.data);
       else if (type === toolResultEvent) toolResults.push(evt.data);
       else if (type === errorEvent) errors.push(evt.data);
+
+      // 工具调用没有独立事件时混在 thinking 文本里：id 含 :tool:，delta 带工具名
+      if (type === 'thinking' && evt.data && typeof evt.data === 'object') {
+        const id = typeof evt.data.id === 'string' ? evt.data.id : '';
+        if (id.includes(':tool:')) {
+          const delta = String(evt.data.delta ?? evt.data.content ?? '');
+          toolTexts.set(id, (toolTexts.get(id) ?? '') + delta);
+        }
+      }
     };
 
     const dispatch = () => {
@@ -180,7 +205,9 @@ module.exports = class ChatStreamProvider {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      buf += decoder.decode(value, { stream: true });
+      const chunk = decoder.decode(value, { stream: true });
+      recorder.append(chunk);
+      buf += chunk;
       let idx;
       while ((idx = buf.indexOf('\n')) >= 0) {
         processLine(buf.slice(0, idx).replace(/\r$/, ''));
@@ -190,9 +217,30 @@ module.exports = class ChatStreamProvider {
     if (buf) processLine(buf.replace(/\r$/, ''));
     dispatch();
 
+    // thinking 文本里的工具调用按 id 去重，参数在流里没有，留空
+    const seenTools = new Set(toolCalls.map((call) => call && call.name).filter(Boolean));
+    for (const [id, text] of toolTexts) {
+      const match = text.match(/调用工具[:：]\s*([A-Za-z0-9_.-]+)/);
+      if (match && !seenTools.has(match[1])) {
+        seenTools.add(match[1]);
+        toolCalls.push({ id, name: match[1], args: {} });
+      }
+    }
+
+    const stream = recorder.result();
     return {
       output: answer,
-      metadata: { format, toolCalls, toolResults, errors },
+      metadata: {
+        format,
+        toolCalls,
+        toolResults,
+        errors,
+        url,
+        request: body,
+        responseStatus: res.status,
+        stream: stream.text,
+        streamTruncated: stream.truncated,
+      },
     };
   }
 };
