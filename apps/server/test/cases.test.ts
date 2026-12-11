@@ -22,6 +22,24 @@ describe('用例 record 归一化', () => {
     });
   });
 
+  it('预期事实备注按索引保留，全空时不落库', () => {
+    const record = normalizeCaseRecord('collection-agent', {
+      id: 'c-remarks',
+      query: 'q',
+      expected_facts: [['逾期 27 天', '逾期27天'], '12,800.00'],
+      expected_facts_remarks: [' 逾期天数 ', '金额'],
+    });
+    expect(record.expected_facts_remarks).toEqual(['逾期天数', '金额']);
+
+    const cleared = normalizeCaseRecord('collection-agent', {
+      id: 'c-remarks-2',
+      query: 'q',
+      expected_facts: ['12,800.00'],
+      expected_facts_remarks: ['', ' '],
+    });
+    expect(cleared).not.toHaveProperty('expected_facts_remarks');
+  });
+
   it('保留高级字段，并强制 id/suite 与路径一致', () => {
     const record = normalizeCaseRecord('collection-agent', {
       id: 'c2',
@@ -128,6 +146,16 @@ describe('P8 用例 record 归一化', () => {
     expect(record.testData).toEqual([]);
 
     expect(() => normalizeP8CaseRecord('p8-set', { ...base, expected_facts: [[1]] })).toThrow();
+  });
+
+  it('预期事实备注与事实一起保存', () => {
+    const record = normalizeP8CaseRecord('p8-set', {
+      ...base,
+      expected_facts: ['逾期 27 天', ['本金', '贷款本金']],
+      expected_facts_remarks: ['核心事实', ''],
+    });
+    expect(record.expected_facts).toEqual(['逾期 27 天', ['本金', '贷款本金']]);
+    expect(record.expected_facts_remarks).toEqual(['核心事实', '']);
   });
 
   it('交易字段已移到全局配置，用例只保留测试数据', () => {

@@ -128,6 +128,16 @@ export function normalizeCaseRecord(
       .filter((item) => item.length > 0);
   }
 
+  // 备注与 expected_facts 按索引对齐，仅展示用；全空时不落库，保持历史形状
+  if (input.expected_facts_remarks !== undefined) {
+    if (!Array.isArray(input.expected_facts_remarks)) {
+      throw validation('record.expected_facts_remarks: 必须是数组');
+    }
+    const remarks = input.expected_facts_remarks.map((item) => String(item ?? '').trim());
+    if (remarks.some(Boolean)) record.expected_facts_remarks = remarks;
+    else delete record.expected_facts_remarks;
+  }
+
   return record;
 }
 

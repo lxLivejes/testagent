@@ -284,6 +284,8 @@ export const P8CaseRecordSchema = z
       .array(z.union([z.string().trim().min(1), z.array(z.string().trim().min(1)).min(1).max(20)]))
       .max(100)
       .default([]),
+    /** 预期事实备注，与 expected_facts 按索引对齐；仅展示用，不参与判定 */
+    expected_facts_remarks: z.array(z.string().trim().max(200)).max(100).optional(),
     tags: z.array(z.string()).optional(),
     severity: z.enum(['P0', 'P1', 'P2', 'P3']).default('P2'),
   })

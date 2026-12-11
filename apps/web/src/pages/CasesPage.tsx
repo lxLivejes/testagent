@@ -56,6 +56,7 @@ const STRUCTURED_KEYS = new Set([
   // 旧字段：策略维度已下线，编辑保存时丢弃
   'expected_strategy_code',
   'expected_facts',
+  'expected_facts_remarks',
   'expected_script',
   'expected_behavior',
   'expected_script_contains',
@@ -92,7 +93,8 @@ interface CaseFormValues {
   /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
   expected_tool?: string[];
   expected_tool_args?: string;
-  expected_facts?: string;
+  /** 预期事实：一行一组，组内多个候选写法任一命中即可；备注仅展示 */
+  expectedFacts?: Array<{ items?: string; remark?: string }>;
   expected_script?: string;
   expected_behavior?: string;
   expected_script_contains?: string[];
@@ -132,6 +134,90 @@ function parseJson(raw: string | undefined, label: string): unknown {
   }
 }
 
+/**
+ * 组内候选写法：顿号 / 竖线 / 逗号分隔。
+ * 金额千分位（数字之间的逗号）不拆，保证「12,800.00」仍是单个写法；
+ * 多个金额写法可用竖线分隔（12,800.00|12800.00）。
+ */
+function splitFactAlternatives(text: string): string[] {
+  return String(text ?? '')
+    .split(/[、|｜]|(?<!\d)[,，]|[,，](?!\d)/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+/** 存储结构 → 表单行：expected_facts 每组一行，备注按索引对齐 */
+function expectedFactsToRows(
+  record: Record<string, unknown>,
+): Array<{ items: string; remark: string }> {
+  const facts = Array.isArray(record.expected_facts) ? record.expected_facts : [];
+  const remarks = Array.isArray(record.expected_facts_remarks) ? record.expected_facts_remarks : [];
+  return facts.map((fact, index) => ({
+    // 用竖线回显：逗号回显会与金额千分位 / 纯数字写法混淆，保存时被合并成一个
+    items: Array.isArray(fact) ? fact.map((item) => String(item)).join('|') : String(fact ?? ''),
+    remark: remarks[index] === undefined ? '' : String(remarks[index]),
+  }));
+}
+
+/** 表单行 → 存储结构；整行留空跳过，只有一种写法时存字符串而非数组 */
+function expectedFactsFromRows(
+  rows: Array<{ items?: string; remark?: string }> | undefined,
+): { facts: Array<string | string[]>; remarks: string[] } | undefined {
+  const facts: Array<string | string[]> = [];
+  const remarks: string[] = [];
+  let hasRemark = false;
+  for (const row of rows ?? []) {
+    const items = splitFactAlternatives(row?.items ?? '');
+    const remark = (row?.remark ?? '').trim();
+    // 与测试数据配置一致：整行留空视为未填写，允许保留空行
+    if (!items.length && !remark) continue;
+    if (!items.length) throw new Error('预期事实存在未填内容的行');
+    facts.push(items.length === 1 ? items[0]! : items);
+    remarks.push(remark);
+    if (remark) hasRemark = true;
+  }
+  if (!facts.length) return undefined;
+  // 没有备注时不落库，保持历史 record 形状
+  return { facts, remarks: hasRemark ? remarks : [] };
+}
+
+/** 预期事实行编辑器：对话用例与 P8 用例共用 */
+function ExpectedFactsField() {
+  return (
+    <Form.Item
+      label="预期事实"
+      extra="一行一组，组内多个写法用逗号、顿号或竖线分隔，任一命中即可；备注仅用于说明，不参与判定。"
+    >
+      <Form.List name="expectedFacts">
+        {(fields, { add, remove }) => (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            {fields.map((field) => (
+              <Row key={field.key} gutter={8} align="middle">
+                <Col span={16}>
+                  <Form.Item name={[field.name, 'items']} style={{ marginBottom: 0 }}>
+                    <Input placeholder="一行一组，如 逾期 27 天,逾期27天" />
+                  </Form.Item>
+                </Col>
+                <Col span={5}>
+                  <Form.Item name={[field.name, 'remark']} style={{ marginBottom: 0 }}>
+                    <Input placeholder="备注（可选）" />
+                  </Form.Item>
+                </Col>
+                <Col span={3}>
+                  <Button type="link" danger onClick={() => remove(field.name)}>
+                    删除
+                  </Button>
+                </Col>
+              </Row>
+            ))}
+            <Button onClick={() => add({ items: '', remark: '' })}>新增事实</Button>
+          </Space>
+        )}
+      </Form.List>
+    </Form.Item>
+  );
+}
+
 function pickAdvanced(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => !STRUCTURED_KEYS.has(key)));
 }
@@ -153,7 +239,7 @@ function recordToForm(row: CaseItem): CaseFormValues {
     ),
     expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
-    expected_facts: jsonText(record.expected_facts ?? []),
+    expectedFacts: expectedFactsToRows(record),
     expected_script: record.expected_script === undefined ? '' : String(record.expected_script),
     expected_behavior:
       record.expected_behavior === undefined ? '' : String(record.expected_behavior),
@@ -221,10 +307,14 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   if (script) record.expected_script = script;
   else delete record.expected_script;
 
-  const facts = parseJson(values.expected_facts, '预期事实');
-  if (facts !== undefined) {
-    if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
-    record.expected_facts = facts;
+  const facts = expectedFactsFromRows(values.expectedFacts);
+  if (facts) {
+    record.expected_facts = facts.facts;
+    if (facts.remarks.length) record.expected_facts_remarks = facts.remarks;
+    else delete record.expected_facts_remarks;
+  } else {
+    delete record.expected_facts;
+    delete record.expected_facts_remarks;
   }
 
   const behavior = values.expected_behavior?.trim();
@@ -270,7 +360,7 @@ function p8RecordToForm(row: CaseItem): CaseFormValues {
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
     expected_script_contains: splitList(record.expected_script_contains),
     forbidden: splitList(record.forbidden),
-    expected_facts: jsonText(record.expected_facts ?? []),
+    expectedFacts: expectedFactsToRows(record),
   };
 }
 
@@ -328,16 +418,10 @@ function p8FormToRecord(values: CaseFormValues): Record<string, unknown> {
   const forbiddenList = (values.forbidden ?? []).map((item) => item.trim()).filter(Boolean);
   if (forbiddenList.length) record.forbidden = forbiddenList;
 
-  const facts = parseJson(values.expected_facts, '预期事实');
-  if (facts !== undefined) {
-    if (!Array.isArray(facts)) throw new Error('预期事实必须是 JSON 数组');
-    for (const item of facts) {
-      const valid =
-        typeof item === 'string' ||
-        (Array.isArray(item) && item.every((entry) => typeof entry === 'string'));
-      if (!valid) throw new Error('预期事实每一项必须是字符串或字符串数组');
-    }
-    record.expected_facts = facts;
+  const facts = expectedFactsFromRows(values.expectedFacts);
+  if (facts) {
+    record.expected_facts = facts.facts;
+    if (facts.remarks.length) record.expected_facts_remarks = facts.remarks;
   }
 
   const name = values.name?.trim();
@@ -583,7 +667,7 @@ export default function CasesPage() {
       title: '',
       expected_tool: [NO_TOOL],
       expected_tool_args: '{}',
-      expected_facts: '[]',
+      expectedFacts: [],
       expected_behavior: 'answer',
       expected_script_contains: [],
       abstain_patterns: [],
@@ -1010,13 +1094,7 @@ export default function CasesPage() {
                   <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
                 </Form.Item>
               ) : null}
-              <Form.Item
-                name="expected_facts"
-                label="预期事实（JSON 数组；组内任选一种写法）"
-                extra="拿到话术后本地检查，只展示结果，不影响 PI 判定与通过率"
-              >
-                <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
-              </Form.Item>
+              <ExpectedFactsField />
               <Form.Item name="expectedScript" label="预期生成话术（可选，用于对比 / 人工判定）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
               </Form.Item>
@@ -1096,9 +1174,7 @@ export default function CasesPage() {
                   </Form.Item>
                 </Col>
               </Row>
-              <Form.Item name="expected_facts" label="预期事实（JSON 数组；组内任选一种写法）">
-                <Input.TextArea rows={3} placeholder='[["逾期 27 天","逾期27天"],["12,800.00"]]' />
-              </Form.Item>
+              <ExpectedFactsField />
               <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
               </Form.Item>
