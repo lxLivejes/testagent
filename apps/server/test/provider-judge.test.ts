@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import providerModule from '../../../providers/agui-stream.js';
+import chatProviderModule from '../../../providers/chat-stream.js';
 
 const AguiStreamProvider =
   (providerModule as unknown as { default?: unknown }).default ?? providerModule;
+const ChatStreamProvider =
+  (chatProviderModule as unknown as { default?: unknown }).default ?? chatProviderModule;
 
 const AGENT_CONFIG = {
   baseUrl: 'http://agent.local',
@@ -57,6 +60,11 @@ function stubFetch(judgeResponse: string) {
     .mockResolvedValueOnce(new Response(judgeResponse, { status: 200 }));
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
+}
+
+/** 对话 SSE 事件流；每行一条 data JSON，空行分隔事件 */
+function chatSseBody(events: unknown[]): string {
+  return events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
 }
 
 afterEach(() => {
@@ -190,5 +198,79 @@ describe('agui provider LLM judge', () => {
 
     expect(String(fetchMock.mock.calls[1]?.[0])).toBe('http://judge-service.local/api/judge');
     expect(result.metadata.judge).toEqual({ score: 70, passed: true });
+  });
+});
+
+describe('chat-stream provider LLM judge', () => {
+  const CHAT_CONFIG = {
+    baseUrl: 'http://agent.local',
+    chatPath: '/api/chat/stream',
+    auth: { type: 'none' },
+    response: { format: 'sse' },
+  };
+
+  it('SSE 通路带 expected_script 时调用共用 judge 并透传产品策略', async () => {
+    process.env.JUDGE_API_BASE_URL = 'https://judge.local/v1';
+    process.env.JUDGE_API_KEY = 'sk-test';
+    process.env.JUDGE_MODEL = 'judge-model';
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          chatSseBody([
+            { type: 'tool_result', context: { strategy: { mustConfirmIdentity: true } } },
+            { type: 'answer', delta: '请先确认身份，再提供还款方案。' },
+          ]),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: '{"score": 77, "passed": true, "reason": "ok"}' } }],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: CHAT_CONFIG });
+    const result = await provider.callApi('测试问题', JUDGE_CONTEXT);
+
+    expect(result.metadata.judge).toEqual({
+      score: 77,
+      passed: true,
+      dimensions: {},
+      reason: 'ok',
+    });
+    const [judgeUrl, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(String(judgeUrl)).toBe('https://judge.local/v1/chat/completions');
+    const body = JSON.parse(String(judgeInit.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const payload = JSON.parse(body.messages[1]?.content ?? '{}') as {
+      actual: string;
+      strategy: unknown;
+    };
+    expect(payload.actual).toBe('请先确认身份，再提供还款方案。');
+    // 工具结果里的 context.strategy 与 AG-UI 同口径透传给 judge
+    expect(payload.strategy).toEqual({ mustConfirmIdentity: true });
+  });
+
+  it('没有 expected_script 时不调用 judge', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(chatSseBody([{ type: 'answer', delta: '普通回答' }]), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: CHAT_CONFIG });
+    const result = await provider.callApi('问题');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.metadata.judge).toBeNull();
   });
 });

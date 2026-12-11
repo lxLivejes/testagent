@@ -7,6 +7,7 @@ interface RowOptions {
   metrics?: Record<string, number>;
   metricReasons?: Record<string, string>;
   judgeError?: string;
+  judgeMissing?: boolean;
   severity?: string;
   failureReason?: string;
   expectedScript?: string;
@@ -38,9 +39,11 @@ function makeRow(options: RowOptions): Record<string, unknown> {
     response: {
       output: options.output ?? '话术正文',
       metadata: {
-        ...(options.judgeError
-          ? { judge: { error: options.judgeError } }
-          : { judge: { score: 90 } }),
+        ...(options.judgeMissing
+          ? {}
+          : options.judgeError
+            ? { judge: { error: options.judgeError } }
+            : { judge: { score: 90 } }),
         ...(options.providerErrors
           ? { errors: options.providerErrors.map((message) => ({ message })) }
           : {}),
@@ -156,6 +159,22 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.quality.byMetric.reference).toBeUndefined();
     expect(analysis.summary.score).toBe(100);
     expect(analysis.cases[0]?.reasons).toContain('judge 失败：judge timeout');
+  });
+
+  it('judge 缺失时同样跳过 reference，不按 0 分计入', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        judgeMissing: true,
+        metrics: { tool: 1, facts: 1, boundary: 1, reference: 0 },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    expect(analysis.quality.byMetric.reference).toBeUndefined();
+    expect(analysis.summary.score).toBe(100);
+    expect(analysis.cases[0]?.reasons).toContain('judge 未返回有效分数');
   });
 
   it('Provider 流内报错（RUN_ERROR）计入执行错误，不混为断言失败', () => {

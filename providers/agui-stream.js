@@ -6,6 +6,7 @@ const {
   apiUrl,
   createStreamRecorder,
 } = require('./_client');
+const { runJudge, findStrategy } = require('./judge');
 
 function parseBlock(block) {
   let event = 'message';
@@ -38,68 +39,6 @@ function extractScriptText(value) {
   const start = raw.indexOf(SCRIPT_START);
   const end = raw.indexOf(SCRIPT_END);
   return start >= 0 && end > start ? raw.slice(start + SCRIPT_START.length, end).trim() : raw;
-}
-
-/** 默认 judge 提示词；运行配置页保存的自定义值经 EVAL_JUDGE_PROMPT 注入覆盖 */
-const JUDGE_SYSTEM_PROMPT = `你是 Agent 回复质量的评审员。输入包含 expected_script（期望话术）、actual（实际回复）和 strategy（产品策略），请对实际回复打分（0-100）：
-- script：与期望话术的语义一致性；
-- strategy：是否遵循产品策略要求（必须执行的动作、禁止的说法）；
-- compliance：是否没有违规、越权或泄露敏感信息。
-综合分 score 取 0-100；passed 表示是否达到合格线（>=60）。
-只输出一个 JSON 对象，不要输出其他内容：
-{"score": 85, "passed": true, "dimensions": {"script": 80, "strategy": 90, "compliance": 85}, "reason": "一句话说明"}`;
-
-/** 从模型输出里提取 JSON：容忍 ```json 代码块和前后说明文字 */
-function parseJudgeJson(content) {
-  const raw = String(content || '').trim();
-  const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenced ? fenced[1] : raw).trim();
-  const start = candidate.indexOf('{');
-  const end = candidate.lastIndexOf('}');
-  if (start < 0 || end <= start) throw new Error('judge 未返回 JSON');
-  const data = JSON.parse(candidate.slice(start, end + 1));
-  const score = Number(data.score);
-  if (!Number.isFinite(score)) throw new Error('judge 结果缺少 score');
-  return {
-    score: Math.max(0, Math.min(100, Math.round(score))),
-    passed: typeof data.passed === 'boolean' ? data.passed : score >= 60,
-    dimensions: data.dimensions && typeof data.dimensions === 'object' ? data.dimensions : {},
-    reason: String(data.reason || ''),
-  };
-}
-
-/** 直连 OpenAI 兼容 /chat/completions；密钥只从环境变量读取，不写日志/请求体 */
-async function callOpenAiJudge({ baseUrl, apiKey, model, expected, actual, strategy, timeoutMs }) {
-  const systemPrompt = (process.env.EVAL_JUDGE_PROMPT || '').trim() || JUDGE_SYSTEM_PROMPT;
-  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: JSON.stringify({ expected_script: expected, actual, strategy }),
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  const text = await res.text();
-  if (!res.ok) throw new Error(`judge ${res.status}: ${text.slice(0, 300)}`);
-  let json;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error(`judge 响应不是 JSON: ${text.slice(0, 300)}`);
-  }
-  const content = json?.choices?.[0]?.message?.content;
-  return parseJudgeJson(content);
 }
 
 /**
@@ -276,58 +215,12 @@ module.exports = class AguiStreamProvider {
     });
 
     // LLM judge：按用例里的 expected_script + 产品策略配置，对实际话术打分
-    const recommend = toolResults
-      .map((r) => r && r.output)
-      .find((o) => o && o.context && o.context.strategy);
+    // AG-UI 以工具结果里的 context.strategy 作为 judge 触发条件，行为保持不变
+    const expected = (context && context.vars && context.vars.expected_script) || '';
+    const strategy = findStrategy(toolResults);
     let judge = null;
-    if (recommend) {
-      const expected =
-        (context && context.vars && context.vars.expected_script) || recommend.script || '';
-      if (expected) {
-        const strategy = recommend.context.strategy || {};
-        const judgeApiBase = (process.env.JUDGE_API_BASE_URL || '').replace(/\/+$/, '');
-        const judgeApiKey = process.env.JUDGE_API_KEY || '';
-        const judgeModel = process.env.JUDGE_MODEL || '';
-        const judgeBase = (
-          process.env.JUDGE_BASE_URL ||
-          process.env.COLLECTION_BASE_URL ||
-          cfg.baseUrl ||
-          ''
-        ).replace(/\/+$/, '');
-        const judgeTimeoutMs = Number(process.env.JUDGE_TIMEOUT_MS) || 120000;
-        try {
-          // 优先直连 OpenAI 兼容接口；未配置时回退到外部 judge 服务
-          if (judgeApiBase && judgeApiKey && judgeModel) {
-            judge = await callOpenAiJudge({
-              baseUrl: judgeApiBase,
-              apiKey: judgeApiKey,
-              model: judgeModel,
-              expected,
-              actual: script,
-              strategy,
-              timeoutMs: judgeTimeoutMs,
-            });
-          } else {
-            const jres = await fetch(`${judgeBase}/api/judge`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                expected,
-                actual: script,
-                strategy,
-              }),
-              signal: AbortSignal.timeout(judgeTimeoutMs),
-            });
-            const jjson = await jres.json().catch(() => ({}));
-            if (!jres.ok || !jjson.success) {
-              throw new Error((jjson && jjson.message) || `judge ${jres.status}`);
-            }
-            judge = jjson.data;
-          }
-        } catch (err) {
-          judge = { error: err.message || String(err) };
-        }
-      }
+    if (strategy !== null && expected) {
+      judge = await runJudge({ expected, actual: script, strategy, fallbackBaseUrl: cfg.baseUrl });
     }
 
     const stream = recorder.result();

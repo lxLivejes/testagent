@@ -7,6 +7,22 @@ const {
   getPath,
   createStreamRecorder,
 } = require('./_client');
+const { runJudge, findStrategy } = require('./judge');
+
+/**
+ * 用例带 expected_script 时调用共用 judge（与 AG-UI 同一套打分口径）。
+ * SSE 接口通常不暴露产品策略，取不到时传空对象，script / compliance 维度仍可评分。
+ */
+async function judgeAnswer(context, toolResults, actual, baseUrl) {
+  const expected = context && context.vars && context.vars.expected_script;
+  if (!expected) return null;
+  return runJudge({
+    expected,
+    actual,
+    strategy: findStrategy(toolResults) || {},
+    fallbackBaseUrl: baseUrl,
+  });
+}
 
 /**
  * 有些接口不在事件之间加空行，而是每行一条完整的 `data: {...}`。
@@ -60,7 +76,7 @@ module.exports = class ChatStreamProvider {
     return body;
   }
 
-  async callApi(prompt) {
+  async callApi(prompt, context) {
     const cfg = resolveAgentConfig(this.config);
     if (!cfg.baseUrl) throw new Error('缺少 Agent 的 baseUrl（或 TESTAGENT_BASE_URL）');
 
@@ -109,14 +125,22 @@ module.exports = class ChatStreamProvider {
       const answer = getPath(json, cfg.response.answerPath);
       const toolCalls = getPath(json, cfg.response.toolCallsPath);
       const toolResults = getPath(json, cfg.response.toolResultsPath);
+      const output = answer === undefined || answer === null ? '' : String(answer);
+      const judge = await judgeAnswer(
+        context,
+        Array.isArray(toolResults) ? toolResults : [],
+        output,
+        cfg.baseUrl,
+      );
       return {
-        output: answer === undefined || answer === null ? '' : String(answer),
+        output,
         metadata: {
           format,
           answerPath: cfg.response.answerPath,
           toolCalls: Array.isArray(toolCalls) ? toolCalls : [],
           toolResults: Array.isArray(toolResults) ? toolResults : [],
           errors: [],
+          judge,
           raw: answer === undefined ? json : undefined,
           url,
           request: body,
@@ -227,6 +251,7 @@ module.exports = class ChatStreamProvider {
       }
     }
 
+    const judge = await judgeAnswer(context, toolResults, answer, cfg.baseUrl);
     const stream = recorder.result();
     return {
       output: answer,
@@ -235,6 +260,7 @@ module.exports = class ChatStreamProvider {
         toolCalls,
         toolResults,
         errors,
+        judge,
         url,
         request: body,
         responseStatus: res.status,

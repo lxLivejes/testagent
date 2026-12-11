@@ -341,6 +341,9 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     const metadata = isObject(response.metadata) ? response.metadata : {};
     const judge = isObject(metadata.judge) ? metadata.judge : {};
     const judgeError = judge.error ? text(judge.error) : '';
+    // judge 缺失或分数无效（旧 SSE 运行、外部 judge 返回形状不对）与 judge 失败同口径：
+    // reference 维度不参与聚合，避免按 0 分计入 25% 权重把总分系统性拉低。
+    const judgeUnavailable = !Number.isFinite(Number(judge.score));
 
     const components = Array.isArray(grading.componentResults)
       ? grading.componentResults.filter(isObject)
@@ -349,8 +352,8 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       const assertion = isObject(component.assertion) ? component.assertion : {};
       const metric = text(assertion.metric);
       if (!metric) continue;
-      if (metric === 'reference' && judgeError) {
-        const note = `judge 失败：${judgeError}`;
+      if (metric === 'reference' && (judgeError || judgeUnavailable)) {
+        const note = judgeError ? `judge 失败：${judgeError}` : 'judge 未返回有效分数';
         if (!item.reasons.includes(note)) item.reasons.push(note);
         if (!attempt.reasons.includes(note)) attempt.reasons.push(note);
         continue;
