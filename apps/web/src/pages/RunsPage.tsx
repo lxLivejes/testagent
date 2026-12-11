@@ -194,12 +194,25 @@ const p8StatusMeta: Record<P8CaseStatus, { label: string; color: string }> = {
 /** P8 专有明细：PI 四态、埋数、检查点、报告与话术轮询记录 */
 function P8ResultPanel({ result }: { result: P8RunResultView }) {
   const columns: TableProps<P8RunResultView['results'][number]>['columns'] = [
-    { title: '用例', dataIndex: 'caseId', width: 150, ellipsis: true },
-    { title: '客户编号', dataIndex: 'custId', width: 130, ellipsis: true },
-    { title: '交易码', dataIndex: 'txCode', width: 120, ellipsis: true },
+    { title: '用例', dataIndex: 'caseId', width: 140, ellipsis: true },
+    { title: '客户编号', dataIndex: 'custId', width: 120, ellipsis: true },
+    { title: '交易码', dataIndex: 'txCode', width: 100, ellipsis: true },
+    {
+      title: '流水号',
+      width: 260,
+      render: (_, row) =>
+        row.serialNum ? (
+          // 26 位定长数字，260 宽可完整显示；保留复制按钮便于排障时到目标系统 / 挡板检索
+          <Typography.Text copyable style={{ fontFamily: 'monospace', whiteSpace: 'nowrap' }}>
+            {row.serialNum}
+          </Typography.Text>
+        ) : (
+          '-'
+        ),
+    },
     {
       title: 'PI 状态',
-      width: 100,
+      width: 90,
       render: (_, row) => {
         const meta = p8StatusMeta[row.status] ?? { label: row.status, color: 'default' };
         return <Tag color={meta.color}>{meta.label}</Tag>;
@@ -207,15 +220,15 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
     },
     {
       title: '耗时',
-      width: 90,
+      width: 80,
       render: (_, row) => (row.sendDurationMs === undefined ? '-' : `${row.sendDurationMs}ms`),
     },
     {
       title: '实际话术',
-      width: 240,
+      width: 220,
       render: (_, row) =>
         row.script ? (
-          <Typography.Text ellipsis={{ tooltip: row.script }} style={{ maxWidth: 220 }}>
+          <Typography.Text ellipsis={{ tooltip: row.script }} style={{ maxWidth: 200 }}>
             {row.script}
           </Typography.Text>
         ) : (
@@ -224,7 +237,7 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
     },
     {
       title: '本地检查',
-      width: 110,
+      width: 100,
       render: (_, row) => {
         const checks = row.scriptChecks;
         if (!checks || !checks.configured) return '-';
@@ -254,9 +267,10 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
     },
     {
       title: '错误',
+      width: 280,
       render: (_, row) =>
         row.error ? (
-          <Typography.Text type="danger" style={{ whiteSpace: 'normal' }}>
+          <Typography.Text type="danger" style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
             {row.error}
           </Typography.Text>
         ) : (
@@ -285,6 +299,8 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
         columns={columns}
         dataSource={result.results}
         pagination={false}
+        // 9 列合计 1390px，超过 Drawer 内容宽；横向滚动放在表格内部，避免整个抽屉滚动
+        scroll={{ x: 1390 }}
         expandable={{
           expandedRowRender: (row) => (
             <pre

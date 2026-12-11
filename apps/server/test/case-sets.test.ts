@@ -49,10 +49,7 @@ function baseStore(): RunFakeStore {
         record: {
           id: 'p8-1',
           custId: 'C001',
-          txCode: 'LN010013',
-          message: '<REQUEST/>',
-          sqls: [],
-          assertions: [],
+          testData: [],
         },
         updated_at: null,
       },
@@ -150,10 +147,7 @@ describe('评测集与 P8 运行创建', () => {
         record: {
           id: 'p8-2',
           custId: 'C002',
-          txCode: 'LN010013',
-          message: '<REQUEST/>',
-          sqls: [],
-          assertions: [],
+          testData: [],
         },
       },
     });
@@ -164,7 +158,7 @@ describe('评测集与 P8 运行创建', () => {
       url: '/api/cases',
       payload: {
         suite: 'missing-set',
-        record: { id: 'x', custId: 'C', txCode: 'T', message: '<R/>' },
+        record: { id: 'x', custId: 'C' },
       },
     });
     expect(bad.statusCode).toBe(400);

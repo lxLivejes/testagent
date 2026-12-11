@@ -2,8 +2,11 @@ import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
 import {
   DEFAULT_JUDGE_PROMPT,
+  P8DealConfigSchema,
   type JudgePromptSettings,
   type JudgePromptSettingsInput,
+  type P8DealConfig,
+  type P8DealSettings,
   type ScriptQuerySettings,
   type ScriptQuerySettingsInput,
 } from '@testagent/shared';
@@ -11,8 +14,9 @@ import { parseScriptQuery } from '../script-query/parser.js';
 
 /**
  * 全局配置读写。
- * 目前只有 LLM judge 提示词一项：存 app_settings 单行（key = judge.prompt），
- * 未保存或值为空时回退到 shared 包里的默认提示词。
+ * - judge.prompt：LLM judge 提示词，未保存时回退内置默认值；
+ * - p8.scriptQuery：P8 话术轮询 SQL；
+ * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联。
  */
 export const JUDGE_PROMPT_KEY = 'judge.prompt';
 
@@ -110,4 +114,53 @@ export async function resetScriptQuerySettings(db: Kysely<Database>): Promise<Sc
 /** 运行开始时取话术 SQL；未配置返回空串，由执行器给出可读错误 */
 export async function getScriptQuerySql(db: Kysely<Database>): Promise<string> {
   return (await getScriptQuerySettings(db)).sql;
+}
+
+/* ── P8 交易配置（全局单条） ─────────────────────────────── */
+
+export const P8_DEAL_KEY = 'p8.deal';
+
+function savedDeal(value: unknown): P8DealConfig | null {
+  // 历史配置或手工改坏的 JSON 一律当成未配置，避免运行期拿到半截结构
+  const parsed = P8DealConfigSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function getP8DealSettings(db: Kysely<Database>): Promise<P8DealSettings> {
+  const row = await db
+    .selectFrom('app_settings')
+    .selectAll()
+    .where('key', '=', P8_DEAL_KEY)
+    .executeTakeFirst();
+  const config = savedDeal(row?.value);
+  return {
+    configured: Boolean(config),
+    config,
+    updatedAt: row ? row.updated_at.toISOString() : null,
+  };
+}
+
+export async function saveP8DealSettings(
+  db: Kysely<Database>,
+  input: P8DealConfig,
+): Promise<P8DealSettings> {
+  // 路由已 parse 过；这里再 parse 一次，保证写入的一定是规范化后的结构
+  const value = P8DealConfigSchema.parse(input);
+  const now = new Date();
+  await db
+    .insertInto('app_settings')
+    .values({ key: P8_DEAL_KEY, value, updated_at: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value, updated_at: now }))
+    .execute();
+  return getP8DealSettings(db);
+}
+
+export async function resetP8DealSettings(db: Kysely<Database>): Promise<P8DealSettings> {
+  await db.deleteFrom('app_settings').where('key', '=', P8_DEAL_KEY).execute();
+  return getP8DealSettings(db);
+}
+
+/** P8 运行开始时读取交易配置；未配置返回 null，由执行器给出可读错误 */
+export async function getP8DealConfig(db: Kysely<Database>): Promise<P8DealConfig | null> {
+  return (await getP8DealSettings(db)).config;
 }

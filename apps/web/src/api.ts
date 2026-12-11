@@ -14,6 +14,8 @@ import type {
   JudgePromptSettingsInput,
   MetaResponse,
   Paginated,
+  P8DealConfigInput,
+  P8DealSettings,
   P8RunResultView,
   PiEnvironmentList,
   Run,
@@ -128,6 +130,14 @@ export const api = {
     }),
   resetScriptQuerySettings: () =>
     request<ScriptQuerySettings>('/api/settings/script-query', { method: 'DELETE' }),
+
+  p8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal'),
+  saveP8DealSettings: (input: P8DealConfigInput) =>
+    request<P8DealSettings>('/api/settings/p8-deal', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetP8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal', { method: 'DELETE' }),
 
   caseSets: () => request<CaseSet[]>('/api/case-sets'),
   createCaseSet: (input: CreateCaseSetInput) =>

@@ -12,10 +12,11 @@ import type { Database } from '@testagent/db';
 import type {
   AgentConfig,
   P8CaseRecord,
+  P8DealConfig,
   P8ScriptChecks,
   RunAnalysisSnapshot,
 } from '@testagent/shared';
-import { P8CaseRecordSchema } from '@testagent/shared';
+import { P8CaseRecordSchema, resolveP8Params } from '@testagent/shared';
 import {
   getPiClient,
   PiError,
@@ -25,7 +26,7 @@ import {
 import type { RunLogWriter } from '../../log-writer.js';
 import { parseScriptQuery } from '../script-query/parser.js';
 import { pollScript } from '../script-query/service.js';
-import { getScriptQuerySql } from '../settings/service.js';
+import { getP8DealConfig, getScriptQuerySql } from '../settings/service.js';
 import { analyzePromptfooResult } from './analysis.js';
 import type { RunRow } from './service.js';
 
@@ -35,6 +36,8 @@ export interface P8CaseResult {
   caseId: string;
   description: string;
   txCode: string;
+  /** PI 平台生成的报文流水号；模板无流水号标签 / 埋数失败时没有 */
+  serialNum?: string;
   custId: string;
   status: P8CaseStatus;
   success: boolean;
@@ -90,14 +93,57 @@ function validateCase(row: { id: string; record: unknown }): P8CaseRecord {
   return parsed.data;
 }
 
-function templateOf(record: P8CaseRecord): {
+interface ResolvedCaseInput {
   messageTemplate: string;
   vars: Record<string, string>;
-} {
-  if (record.message) {
-    return { messageTemplate: '{{body}}', vars: { ...record.vars, body: record.message } };
+  sqls: string[];
+}
+
+/**
+ * 把用例的测试数据代入全局交易配置：
+ * 1. 变量值里的 ${name} / {{name}}；
+ * 2. 埋数 SQL 里的 ${name}；
+ * 3. 模板引用 {{custId}} 时自动补客户编号。
+ * 有参数没提供时抛错，由调用方按用例记 ERROR，继续跑其他用例。
+ */
+function resolveCaseInput(deal: P8DealConfig, record: P8CaseRecord): ResolvedCaseInput {
+  // 测试数据 key 来自用户输入，用无原型对象避免 __proto__ 之类的键影响查找
+  const params: Record<string, string> = Object.create(null);
+  params.custId = record.custId;
+  for (const row of record.testData) params[row.key] = row.value;
+
+  const missing = new Set<string>();
+  const resolveText = (text: string, braces: boolean): string => {
+    const result = resolveP8Params(text, params, { braces });
+    result.missing.forEach((name) => missing.add(name));
+    return result.text;
+  };
+
+  const vars: Record<string, string> = {};
+  for (const [key, value] of Object.entries(deal.vars)) {
+    vars[key] = resolveText(value, true);
   }
-  return { messageTemplate: record.messageTemplate ?? '', vars: record.vars };
+
+  let messageTemplate: string;
+  if (deal.message) {
+    // 完整报文本身作为 body 变量，仍允许包含 ${参数} / {{参数}}
+    messageTemplate = '{{body}}';
+    vars.body = resolveText(deal.message, true);
+  } else {
+    messageTemplate = deal.messageTemplate ?? '';
+    if (!('custId' in vars) && /\{\{\s*custId\s*\}\}/.test(messageTemplate)) {
+      vars.custId = record.custId;
+    }
+  }
+
+  // 埋数 SQL 只认 ${name}，避免和 PI 的 {{变量}} 语法冲突
+  const sqls = deal.sqls.map((sql) => resolveText(sql, false));
+
+  if (missing.size > 0) {
+    throw new Error(`交易配置引用的参数没有测试数据：${[...missing].join(', ')}`);
+  }
+
+  return { messageTemplate, vars, sqls };
 }
 
 function normalizeText(value: string): string {
@@ -183,13 +229,13 @@ function analysisRow(
       vars: {
         expected_script: expectedScript,
         cust_id: record.custId,
-        tx_code: record.txCode,
+        tx_code: result.txCode,
       },
     },
     vars: {
       expected_script: expectedScript,
       cust_id: record.custId,
-      tx_code: record.txCode,
+      tx_code: result.txCode,
     },
     success: passed,
     score: passed ? 1 : 0,
@@ -269,15 +315,18 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
   const client = getPiClient();
   if (!client) throw new Error('PI 未配置：请设置 PI_API_BASE_URL');
 
-  // 话术查询 SQL 是运行输入的一部分；没配 / 语法不对在动数据库之前就报出来
-  const scriptSql = await getScriptQuerySql(db);
+  // 交易配置和话术 SQL 都是运行输入；没配 / 语法不对在动数据库之前就报出来
+  const [scriptSql, deal] = await Promise.all([getScriptQuerySql(db), getP8DealConfig(db)]);
+  if (!deal) {
+    throw new Error('P8 交易配置未配置，请在「配置管理 → 交易配置」中设置');
+  }
   if (!scriptSql) {
     throw new Error('P8 话术查询 SQL 未配置，请在「配置 → 话术查询」中设置');
   }
   parseScriptQuery(scriptSql);
   const intervalMs = agentConfig?.p8?.verify?.intervalMs ?? 10_000;
   const timeoutMs = agentConfig?.p8?.verify?.timeoutMs ?? 600_000;
-  writer.append(`[p8] 执行环境=${envCode}，话术环境=${scriptEnvCode}\n`);
+  writer.append(`[p8] 执行环境=${envCode}，话术环境=${scriptEnvCode}，交易码=${deal.txCode}\n`);
 
   const allRows = await db.selectFrom('cases').selectAll().where('suite', '=', run.type).execute();
   const allIds = allRows.map((row) => row.id);
@@ -302,7 +351,7 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
     results.push({
       caseId: record.id,
       description: record.name || record.id,
-      txCode: record.txCode,
+      txCode: deal.txCode,
       custId: record.custId,
       status: 'NOT_RUN',
       success: false,
@@ -312,6 +361,29 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
   };
 
   outer: for (const record of cases) {
+    // 参数缺失是单条用例的配置问题：记 ERROR 并继续，不拖垮整次运行
+    let input: ResolvedCaseInput;
+    try {
+      input = resolveCaseInput(deal, record);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      const result: P8CaseResult = {
+        caseId: record.id,
+        description: record.name || record.id,
+        txCode: deal.txCode,
+        custId: record.custId,
+        status: 'ERROR',
+        success: false,
+        error: message,
+        durationMs: 0,
+      };
+      results.push(result);
+      const row = analysisRow(record, result, run.type);
+      if (row) analysisRows.push(row);
+      writer.append(`[p8] ${record.id} ERROR：${message}\n`);
+      continue;
+    }
+
     for (let round = 0; round < repeats; round += 1) {
       if (await args.isCancelled()) {
         cancelled = true;
@@ -320,7 +392,7 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
       }
 
       const startedAt = Date.now();
-      const { messageTemplate, vars } = templateOf(record);
+      const { messageTemplate, vars, sqls } = input;
       let response: P8ExecBatchResult | null = null;
       let raw: P8ExecCaseResult | undefined;
       let errorText: string | undefined;
@@ -329,7 +401,7 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
         response = await client.p8ExecBatch({
           env_code: envCode,
           ...(run.operator ? { operator: run.operator } : {}),
-          tx_code: record.txCode,
+          tx_code: deal.txCode,
           report_name: `${record.id}${record.name ? ` ${record.name}` : ''}`,
           expected_total: 1,
           message_template: messageTemplate,
@@ -340,8 +412,8 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
               ...(record.name ? { name: record.name } : {}),
               ...(record.coveragePoint ? { coverage_point: record.coveragePoint } : {}),
               vars,
-              sqls: record.sqls,
-              assertions: record.assertions,
+              sqls,
+              assertions: deal.assertions,
             },
           ],
         });
@@ -362,13 +434,16 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
       const result: P8CaseResult = {
         caseId: record.id,
         description: record.name || record.id,
-        txCode: record.txCode,
+        txCode: deal.txCode,
         custId: record.custId,
         status,
         success,
         ...(resultError ? { error: resultError } : {}),
         durationMs: Date.now() - startedAt,
         ...(raw?.send_duration_ms !== undefined ? { sendDurationMs: raw.send_duration_ms } : {}),
+        ...(typeof raw?.serial_num === 'string' && raw.serial_num
+          ? { serialNum: raw.serial_num }
+          : {}),
         ...(raw?.db !== undefined ? { db: raw.db } : {}),
         ...(raw?.assertions !== undefined ? { assertions: raw.assertions } : {}),
         ...(response?.report !== undefined ? { report: response.report } : {}),

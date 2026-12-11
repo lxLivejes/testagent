@@ -153,7 +153,7 @@ export const UpdateCaseSetInputSchema = z.object({
 
 export type UpdateCaseSetInput = z.input<typeof UpdateCaseSetInputSchema>;
 
-/* ── P8 用例 ───────────────────────────────────────────────── */
+/* ── P8 交易配置 ───────────────────────────────────────────── */
 
 export const P8AssertionSchema = z.object({
   path: z.string().trim().min(1, '取值路径不能为空').max(200),
@@ -171,20 +171,18 @@ function templateVars(template: string): string[] {
 }
 
 /**
- * P8 用例记录（存 cases.record）。
+ * P8 交易配置（全局单条，存 app_settings key = p8.deal）。
  *
  * 报文两种写法：
  * - message：完整报文，执行器包成 message_template="{{body}}"+vars.body；
- * - messageTemplate + vars：需要逐条替换占位符时使用。
+ * - messageTemplate + vars：模板 + 变量，由 PI 渲染。
+ *
+ * vars 的值可以包含 ${parm_a} / {{parm_a}}，运行时用 P8 用例的 testData 代入；
+ * 模板里的 {{custId}} 由运行期自动使用用例的客户编号。
  */
-export const P8CaseRecordSchema = z
+export const P8DealConfigSchema = z
   .object({
-    id: z.string().trim().min(1, '用例 ID 必填').max(100),
-    /** 客户编号：前端输入，用于轮询话术 SQL 的 ${custId} */
-    custId: z.string().trim().min(1, '客户编号必填').max(64),
     txCode: z.string().trim().min(1, '交易码必填').max(64),
-    name: z.string().trim().max(100).optional(),
-    coveragePoint: z.string().trim().max(200).optional(),
     /** 完整报文（二选一） */
     message: z.string().min(1).optional(),
     /** 报文模板（二选一），至少含一个 {{占位符}} */
@@ -192,6 +190,84 @@ export const P8CaseRecordSchema = z
     vars: z.record(z.string()).default({}),
     sqls: z.array(z.string().min(1)).max(50).default([]),
     assertions: z.array(P8AssertionSchema).max(50).default([]),
+  })
+  .superRefine((value, ctx) => {
+    if (!value.message && !value.messageTemplate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messageTemplate'],
+        message: '请填写报文模板或完整报文',
+      });
+      return;
+    }
+    if (value.message && value.messageTemplate) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messageTemplate'],
+        message: '完整报文和报文模板只能二选一',
+      });
+      return;
+    }
+    if (value.message || !value.messageTemplate) return;
+    const names = templateVars(value.messageTemplate);
+    if (names.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['messageTemplate'],
+        message: '报文模板里至少需要一个 {{占位符}}',
+      });
+      return;
+    }
+    // custId 由运行期自动注入，模板可以直接引用，不必在变量 JSON 里重复填写
+    const missing = names.filter((name) => name !== 'custId' && !(name in value.vars));
+    if (missing.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['vars'],
+        message: `变量缺少模板占位符：${missing.join(', ')}`,
+      });
+    }
+  });
+
+export type P8DealConfig = z.infer<typeof P8DealConfigSchema>;
+export type P8DealConfigInput = z.input<typeof P8DealConfigSchema>;
+
+export interface P8DealSettings {
+  configured: boolean;
+  config: P8DealConfig | null;
+  updatedAt: string | null;
+}
+
+/* ── P8 用例 ───────────────────────────────────────────────── */
+
+export const P8TestDataRowSchema = z.object({
+  /** 参数字段：交易配置的变量值 / 埋数 SQL 用 ${name} 或 {{name}} 引用 */
+  key: z
+    .string()
+    .trim()
+    .min(1, '参数字段必填')
+    .max(64)
+    .regex(/^[A-Za-z_][A-Za-z0-9_.-]*$/, '参数字段只能包含字母、数字、点、下划线和短横线'),
+  value: z.string().max(2000).default(''),
+  remark: z.string().trim().max(200).optional(),
+});
+
+export type P8TestDataRow = z.infer<typeof P8TestDataRowSchema>;
+
+/**
+ * P8 用例记录（存 cases.record）。
+ * 交易码、报文、变量、埋数 SQL、检查点统一放在全局「交易配置」；
+ * 用例只保存客户编号、测试数据和评测标准。
+ */
+export const P8CaseRecordSchema = z
+  .object({
+    id: z.string().trim().min(1, '用例 ID 必填').max(100),
+    /** 客户编号：用于轮询话术 SQL 的 ${custId}，也自动作为交易配置里的 ${custId} */
+    custId: z.string().trim().min(1, '客户编号必填').max(64),
+    name: z.string().trim().max(100).optional(),
+    coveragePoint: z.string().trim().max(200).optional(),
+    /** 测试数据：运行期代入交易配置变量值 / 埋数 SQL 里的参数 */
+    testData: z.array(P8TestDataRowSchema).max(100).default([]),
     expectedScript: z.string().optional(),
     /**
      * 以下评测标准与对话用例同名，存同一套字段，便于编辑器与结果页口径统一；
@@ -212,32 +288,24 @@ export const P8CaseRecordSchema = z
     severity: z.enum(['P0', 'P1', 'P2', 'P3']).default('P2'),
   })
   .superRefine((value, ctx) => {
-    if (!value.message && !value.messageTemplate) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['messageTemplate'],
-        message: '请填写报文模板或完整报文',
-      });
-      return;
-    }
-    if (value.message || !value.messageTemplate) return;
-    const names = templateVars(value.messageTemplate);
-    if (names.length === 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['messageTemplate'],
-        message: '报文模板里至少需要一个 {{占位符}}',
-      });
-      return;
-    }
-    const missing = names.filter((name) => !(name in value.vars));
-    if (missing.length > 0) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['vars'],
-        message: `变量缺少模板占位符：${missing.join(', ')}`,
-      });
-    }
+    const seen = new Set<string>();
+    value.testData.forEach((row, index) => {
+      if (row.key === 'custId') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['testData', index, 'key'],
+          message: '客户编号由 custId 字段提供，测试数据里不要重复配置',
+        });
+      }
+      if (seen.has(row.key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['testData', index, 'key'],
+          message: `参数字段重复：${row.key}`,
+        });
+      }
+      seen.add(row.key);
+    });
   });
 
 export type P8CaseRecord = z.infer<typeof P8CaseRecordSchema>;
@@ -527,6 +595,8 @@ export interface P8CaseResultView {
   caseId: string;
   description: string;
   txCode: string;
+  /** PI 平台生成的报文流水号；模板无流水号标签 / 埋数失败时没有 */
+  serialNum?: string;
   custId: string;
   status: P8CaseStatus;
   success: boolean;
@@ -726,3 +796,5 @@ export interface ScriptQuerySettings {
   configured: boolean;
   updatedAt: string | null;
 }
+
+export * from './p8-template.js';

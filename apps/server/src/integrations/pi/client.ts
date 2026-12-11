@@ -129,6 +129,8 @@ export interface P8ExecCaseResult {
   status?: 'PASSED' | 'FAILED' | 'SKIP' | 'ERROR';
   send_duration_ms?: number;
   send_error?: string;
+  /** PI 平台注入报文的流水号（同 trace_id）。模板无流水号标签 / 埋数失败时该键缺省 */
+  serial_num?: string | null;
   sqls?: string[];
   db?: unknown;
   assertions?: unknown[];

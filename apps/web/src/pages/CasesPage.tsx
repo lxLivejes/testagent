@@ -19,6 +19,7 @@ import {
 } from 'antd';
 import { useNavigate } from 'react-router-dom';
 import type { CaseItem, CaseSet, CaseSetKind, RunTypeInfo } from '@testagent/shared';
+import { extractP8Params } from '@testagent/shared';
 import { api } from '../api';
 import ExpandableTextArea from '../components/ExpandableTextArea';
 import ModalFooter from '../components/ModalFooter';
@@ -102,13 +103,10 @@ interface CaseFormValues {
 
   // P8 用例
   custId?: string;
-  txCode?: string;
   name?: string;
   coveragePoint?: string;
-  messageTemplate?: string;
-  vars?: string;
-  sqls?: string;
-  assertions?: string;
+  /** 测试数据：一行一个参数，运行期代入全局交易配置 */
+  testData?: Array<{ key?: string; value?: string; remark?: string }>;
   /** P8 期望话术；与对话用例的 expected_script 分开存，避免两套字段互相覆盖 */
   expectedScript?: string;
 }
@@ -246,66 +244,28 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   return record;
 }
 
-function splitLines(value: unknown): string[] {
-  return String(value ?? '')
-    .split(/\r?\n/)
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-/** 摘要只做数量展示，JSON 非法时按 0 处理；格式校验留给保存时的 parseJson */
-function countJsonKeys(raw: string | undefined): number {
-  const text = (raw ?? '').trim();
-  if (!text) return 0;
-  try {
-    const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' && !Array.isArray(value)
-      ? Object.keys(value).length
-      : 0;
-  } catch {
-    return 0;
-  }
-}
-
-function countJsonArray(raw: string | undefined): number {
-  const text = (raw ?? '').trim();
-  if (!text) return 0;
-  try {
-    const value: unknown = JSON.parse(text);
-    return Array.isArray(value) ? value.length : 0;
-  } catch {
-    return 0;
-  }
-}
-
 function p8RecordToForm(row: CaseItem): CaseFormValues {
   const record = row.record;
-  const template =
-    typeof record.messageTemplate === 'string'
-      ? record.messageTemplate
-      : typeof record.message === 'string'
-        ? record.message
-        : '';
-  const vars =
-    typeof record.vars === 'object' && record.vars && !Array.isArray(record.vars)
-      ? { ...(record.vars as Record<string, unknown>) }
-      : {};
+  const rawTestData = Array.isArray(record.testData) ? record.testData : [];
 
   return {
     suite: row.suite,
     id: row.id,
     custId: String(record.custId ?? ''),
-    txCode: String(record.txCode ?? ''),
     name: record.name === undefined ? '' : String(record.name),
     coveragePoint: record.coveragePoint === undefined ? '' : String(record.coveragePoint),
     severity: String(record.severity ?? 'P2').toUpperCase(),
     repeat: 1,
     // 旧版本把评测集 id 默认写进了标签，编辑时丢弃，保存后即清理
     tags: splitList(record.tags).filter((tag) => tag !== row.suite),
-    messageTemplate: template,
-    vars: Object.keys(vars).length ? JSON.stringify(vars, null, 2) : '',
-    sqls: Array.isArray(record.sqls) ? record.sqls.map(String).join('\n') : '',
-    assertions: jsonText(record.assertions ?? []),
+    testData: rawTestData.map((item) => {
+      const data = (item ?? {}) as Record<string, unknown>;
+      return {
+        key: String(data.key ?? ''),
+        value: data.value === undefined ? '' : String(data.value),
+        remark: data.remark === undefined ? '' : String(data.remark),
+      };
+    }),
     expectedScript: record.expectedScript === undefined ? '' : String(record.expectedScript),
     expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
     expected_tool_args: jsonText(record.expected_tool_args ?? {}),
@@ -316,51 +276,35 @@ function p8RecordToForm(row: CaseItem): CaseFormValues {
 }
 
 function p8FormToRecord(values: CaseFormValues): Record<string, unknown> {
-  const template = (values.messageTemplate ?? '').trim();
-  if (!template) throw new Error('报文不能为空');
-  // 没有 {{占位符}} 时按完整报文保存；执行器会包成 message_template="{{body}}"
-  const hasPlaceholder = /\{\{[^{}]+\}\}/.test(template);
+  const custId = (values.custId ?? '').trim();
+  if (!custId) throw new Error('客户编号不能为空');
 
-  const vars = parseJson(values.vars, '变量') ?? {};
-  if (!vars || typeof vars !== 'object' || Array.isArray(vars)) {
-    throw new Error('变量必须是 JSON 对象');
-  }
-  for (const [key, value] of Object.entries(vars)) {
-    if (typeof value !== 'string') throw new Error(`变量 ${key} 必须是字符串`);
-  }
-  // 模板里的 {{custId}} 直接取「客户编号」输入框，不必在变量 JSON 里重复填
-  const varMap = vars as Record<string, string>;
-  if (/\{\{\s*custId\s*\}\}/.test(template) && !('custId' in varMap)) {
-    varMap.custId = (values.custId ?? '').trim();
-  }
-
-  const assertions = parseJson(values.assertions, '检查点') ?? [];
-  if (!Array.isArray(assertions)) throw new Error('检查点必须是 JSON 数组');
-  for (const item of assertions) {
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new Error('每个检查点必须是对象');
+  const testData: Array<{ key: string; value: string; remark?: string }> = [];
+  const seen = new Set<string>();
+  for (const row of values.testData ?? []) {
+    const key = (row?.key ?? '').trim();
+    const value = row?.value ?? '';
+    const remark = (row?.remark ?? '').trim();
+    // 整行留空视为未填写，允许用户保留空行
+    if (!key && !value && !remark) continue;
+    if (!key) throw new Error('测试数据存在未填参数字段的行');
+    if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(key)) {
+      throw new Error(`参数字段 ${key} 只能包含字母、数字、点、下划线和短横线`);
     }
-    const assertion = item as Record<string, unknown>;
-    if (typeof assertion.path !== 'string' || !assertion.path.trim()) {
-      throw new Error('检查点 path 不能为空');
+    if (key === 'custId') {
+      throw new Error('测试数据不要使用 custId，客户编号由上方字段提供');
     }
-    if (typeof assertion.op !== 'string' || !assertion.op.trim()) {
-      throw new Error('检查点 op 不能为空');
-    }
-    if (assertion.value === undefined) throw new Error('检查点 value 不能为空');
+    if (seen.has(key)) throw new Error(`测试数据参数重复：${key}`);
+    seen.add(key);
+    testData.push({ key, value, ...(remark ? { remark } : {}) });
   }
 
   const record: Record<string, unknown> = {
     id: values.id.trim(),
-    custId: (values.custId ?? '').trim(),
-    txCode: (values.txCode ?? '').trim(),
-    vars,
-    sqls: splitLines(values.sqls),
-    assertions,
+    custId,
+    testData,
     severity: values.severity,
   };
-  if (hasPlaceholder) record.messageTemplate = template;
-  else record.message = template;
 
   // 评测标准与对话用例共用字段；工具调用在 P8 链路没有元数据，仅保存配置、执行时不判定
   const tool = (values.expected_tool ?? [])
@@ -425,7 +369,6 @@ export default function CasesPage() {
   const [caseForm] = Form.useForm<CaseFormValues>();
   const [caseSetForm] = Form.useForm<CaseSetFormValues>();
   const [setEditorOpen, setSetEditorOpen] = useState(false);
-  const [dataEditorOpen, setDataEditorOpen] = useState(false);
 
   const cases = useQuery({
     queryKey: ['cases', page, suiteFilter, nameFilter, tagFilter],
@@ -444,6 +387,7 @@ export default function CasesPage() {
   });
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
+  const p8Deal = useQuery({ queryKey: ['p8-deal-settings'], queryFn: api.p8DealSettings });
 
   const typeBySuite = useMemo(() => {
     const map = new Map<string, RunTypeInfo>();
@@ -472,20 +416,56 @@ export default function CasesPage() {
   const watchedTool = Form.useWatch<string[]>('expected_tool', caseForm);
   const toolEnabled = (watchedTool ?? []).some((item) => item && item !== NO_TOOL);
 
-  // P8 报文与数据默认收起：主表单只展示摘要，字段本身在二级弹窗里编辑
-  const watchedTemplate = Form.useWatch('messageTemplate', caseForm);
-  const watchedVars = Form.useWatch('vars', caseForm);
-  const watchedSqls = Form.useWatch('sqls', caseForm);
-  const watchedAssertions = Form.useWatch('assertions', caseForm);
-  const p8DataCounts = useMemo(
-    () => ({
-      templateMissing: !(watchedTemplate ?? '').trim(),
-      vars: countJsonKeys(watchedVars),
-      sqls: splitLines(watchedSqls).length,
-      assertions: countJsonArray(watchedAssertions),
-    }),
-    [watchedTemplate, watchedVars, watchedSqls, watchedAssertions],
+  // 交易配置是全局单条；用例只维护测试数据，缺参数时在表单里即时提示
+  const p8DealConfig = p8Deal.data?.config ?? null;
+  const watchedTestData = Form.useWatch<Array<{ key?: string; value?: string; remark?: string }>>(
+    'testData',
+    caseForm,
   );
+
+  const p8MissingParams = useMemo(() => {
+    if (!p8DealConfig) return [];
+    const provided = new Set(
+      (watchedTestData ?? []).map((row) => (row?.key ?? '').trim()).filter(Boolean),
+    );
+    provided.add('custId');
+    const referenced = new Set<string>();
+    for (const value of Object.values(p8DealConfig.vars)) {
+      for (const name of extractP8Params(value, { braces: true })) referenced.add(name);
+    }
+    for (const sql of p8DealConfig.sqls) {
+      for (const name of extractP8Params(sql, { braces: false })) referenced.add(name);
+    }
+    return [...referenced].filter((name) => !provided.has(name));
+  }, [p8DealConfig, watchedTestData]);
+
+  const fillTestDataFromDeal = (): void => {
+    if (!p8DealConfig) {
+      message.warning('请先在「配置管理 → 交易配置」中配置交易');
+      return;
+    }
+    const current = (caseForm.getFieldValue('testData') ?? []) as Array<{
+      key?: string;
+      value?: string;
+      remark?: string;
+    }>;
+    const existing = new Set(current.map((row) => (row?.key ?? '').trim()).filter(Boolean));
+    const names = new Set<string>();
+    for (const value of Object.values(p8DealConfig.vars)) {
+      for (const name of extractP8Params(value, { braces: true })) names.add(name);
+    }
+    for (const sql of p8DealConfig.sqls) {
+      for (const name of extractP8Params(sql, { braces: false })) names.add(name);
+    }
+    const additions = [...names]
+      .filter((name) => name !== 'custId' && !existing.has(name))
+      .map((key) => ({ key, value: '', remark: '' }));
+    if (additions.length === 0) {
+      message.info('没有需要补充的参数');
+      return;
+    }
+    caseForm.setFieldValue('testData', [...current, ...additions]);
+  };
 
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
   const runKind = selectedType?.kind;
@@ -541,7 +521,6 @@ export default function CasesPage() {
     onSuccess: (item) => {
       message.success(`已保存用例 ${item.id}`);
       setEditor(null);
-      setDataEditorOpen(false);
       caseForm.resetFields();
       void queryClient.invalidateQueries({ queryKey: ['cases'] });
       void queryClient.invalidateQueries({ queryKey: ['case-tags'] });
@@ -615,16 +594,11 @@ export default function CasesPage() {
       advanced: '',
       // P8 用例默认值
       custId: '',
-      txCode: '',
       name: '',
       coveragePoint: '',
-      messageTemplate: '{{body}}',
-      vars: '{\n  "body": ""\n}',
-      sqls: '',
-      assertions: '[]',
+      testData: [],
       expectedScript: '',
     });
-    setDataEditorOpen(false);
     setEditor({ mode: 'create' });
   };
 
@@ -632,7 +606,6 @@ export default function CasesPage() {
     caseForm.resetFields();
     const kind = typeBySuite.get(row.suite)?.kind;
     caseForm.setFieldsValue(kind === 'p8' ? p8RecordToForm(row) : recordToForm(row));
-    setDataEditorOpen(false);
     setEditor({ mode: 'edit', row });
   };
 
@@ -651,7 +624,6 @@ export default function CasesPage() {
       suite: row.suite,
       id,
     });
-    setDataEditorOpen(false);
     setEditor({ mode: 'create' });
   };
 
@@ -697,8 +669,11 @@ export default function CasesPage() {
       render: (_, row) => {
         if (typeBySuite.get(row.suite)?.kind === 'p8') {
           const custId = String(row.record.custId ?? '-');
-          const txCode = String(row.record.txCode ?? '-');
-          return `${custId} · ${txCode}${row.record.name ? ` · ${String(row.record.name)}` : ''}`;
+          // 交易码来自全局交易配置；未配置时只展示客户编号与名称
+          const txCode = p8Deal.data?.config?.txCode;
+          return `${custId}${txCode ? ` · ${txCode}` : ''}${
+            row.record.name ? ` · ${String(row.record.name)}` : ''
+          }`;
         }
         return String(row.record.title ?? row.record.query ?? '-');
       },
@@ -783,7 +758,6 @@ export default function CasesPage() {
 
   const closeEditor = () => {
     setEditor(null);
-    setDataEditorOpen(false);
     caseForm.resetFields();
   };
 
@@ -961,7 +935,7 @@ export default function CasesPage() {
           {editorKind === 'p8' ? (
             <>
               <Row gutter={16}>
-                <Col span={8}>
+                <Col span={12}>
                   <Form.Item
                     name="custId"
                     label="客户编号"
@@ -970,16 +944,7 @@ export default function CasesPage() {
                     <Input placeholder="用于话术轮询 SQL 的 custId" />
                   </Form.Item>
                 </Col>
-                <Col span={8}>
-                  <Form.Item
-                    name="txCode"
-                    label="交易码"
-                    rules={[{ required: true, message: '交易码必填' }]}
-                  >
-                    <Input placeholder="例如 LN010013" />
-                  </Form.Item>
-                </Col>
-                <Col span={8}>
+                <Col span={12}>
                   <Form.Item name="name" label="用例名称">
                     <Input placeholder="可选，进 PI 报告" />
                   </Form.Item>
@@ -992,67 +957,71 @@ export default function CasesPage() {
                 <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
               <Form.Item
-                label="报文与数据"
-                extra="报文 / 变量 / 埋数 SQL / 检查点默认收起，点「编辑配置」在弹窗里填写"
+                label="交易配置"
+                extra="报文 / 变量 / 埋数 SQL / 检查点在「配置管理 → 交易配置」统一维护，P8 运行时自动关联。"
               >
                 <div className="p8-data-summary">
-                  <Typography.Text type={p8DataCounts.templateMissing ? 'danger' : 'secondary'}>
-                    {p8DataCounts.templateMissing ? '报文未填写' : '报文已填写'}
-                    {` · 变量 ${p8DataCounts.vars} 项 · 埋数 SQL ${p8DataCounts.sqls} 条 · 检查点 ${p8DataCounts.assertions} 个`}
-                  </Typography.Text>
-                  <Button size="small" onClick={() => setDataEditorOpen(true)}>
-                    编辑配置
-                  </Button>
+                  {p8DealConfig ? (
+                    <Typography.Text type="secondary">
+                      {`交易码 ${p8DealConfig.txCode} · 变量 ${
+                        Object.keys(p8DealConfig.vars).length
+                      } 项 · 埋数 SQL ${p8DealConfig.sqls.length} 条 · 检查点 ${
+                        p8DealConfig.assertions.length
+                      } 个`}
+                    </Typography.Text>
+                  ) : (
+                    <Typography.Text type="danger">
+                      交易配置未配置，P8 运行会失败；请先到「配置管理 → 交易配置」保存。
+                    </Typography.Text>
+                  )}
                 </div>
               </Form.Item>
-              <Modal
-                title="报文与数据配置"
-                open={dataEditorOpen}
-                width={760}
-                forceRender
-                onCancel={() => setDataEditorOpen(false)}
-                footer={
-                  <ModalFooter
-                    cancelText=""
-                    confirmText="完成"
-                    onCancel={() => setDataEditorOpen(false)}
-                    onConfirm={() => setDataEditorOpen(false)}
-                  />
-                }
+              <Form.Item
+                label="测试数据配置"
+                extra="一行一个参数；交易配置变量值 / 埋数 SQL 里的 ${参数名} 会使用这里的值，客户编号自动作为 ${custId}。"
               >
-                <Form.Item
-                  name="messageTemplate"
-                  label="报文 / 模板"
-                  extra="有 {{占位符}} 时按模板 + 变量渲染（{{custId}} 自动取客户编号）；没有占位符时按完整报文保存，执行器包成 {{body}}。"
-                >
-                  <Input.TextArea
-                    rows={6}
-                    spellCheck={false}
-                    placeholder="<REQUEST><user_id>{{custId}}</user_id></REQUEST>"
-                  />
-                </Form.Item>
-                <Form.Item
-                  name="vars"
-                  label="变量（JSON 对象，值均为字符串）"
-                  extra='例如 {"custId":"C001"}'
-                >
-                  <Input.TextArea rows={4} spellCheck={false} placeholder='{"custId":"C001"}' />
-                </Form.Item>
-                <Form.Item name="sqls" label="埋数 SQL（每行一条，可空）">
-                  <Input.TextArea
-                    rows={4}
-                    spellCheck={false}
-                    placeholder={'DELETE FROM t WHERE k = 1\nINSERT INTO t (k) VALUES (1)'}
-                  />
-                </Form.Item>
-                <Form.Item
-                  name="assertions"
-                  label="检查点（JSON 数组，可空）"
-                  extra='例如 [{"path":"//result_code","op":"eq","value":"0000","desc":"返回码成功"}]'
-                >
-                  <Input.TextArea rows={5} spellCheck={false} placeholder="[]" />
-                </Form.Item>
-              </Modal>
+                <Form.List name="testData">
+                  {(fields, { add, remove }) => (
+                    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                      {fields.map((field) => (
+                        <Row key={field.key} gutter={8} align="middle">
+                          <Col span={7}>
+                            <Form.Item name={[field.name, 'key']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="参数字段，如 parm_a" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={8}>
+                            <Form.Item name={[field.name, 'value']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="值，如 123" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={6}>
+                            <Form.Item name={[field.name, 'remark']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="备注（可选）" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={3}>
+                            <Button type="link" danger onClick={() => remove(field.name)}>
+                              删除
+                            </Button>
+                          </Col>
+                        </Row>
+                      ))}
+                      <Space wrap>
+                        <Button onClick={() => add({ key: '', value: '', remark: '' })}>
+                          新增参数
+                        </Button>
+                        <Button onClick={fillTestDataFromDeal}>从交易配置提取参数</Button>
+                      </Space>
+                      {p8MissingParams.length ? (
+                        <Typography.Text type="warning">
+                          {`交易配置还引用了未填写的参数：${p8MissingParams.join('、')}`}
+                        </Typography.Text>
+                      ) : null}
+                    </Space>
+                  )}
+                </Form.List>
+              </Form.Item>
               <Form.Item
                 name="expected_tool"
                 label="预期工具"

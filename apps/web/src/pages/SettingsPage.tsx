@@ -4,6 +4,7 @@ import { App as AntdApp, Button, Form, Input, Popconfirm, Space, Tabs, Typograph
 import type { JudgePromptSettingsInput, ScriptQuerySettingsInput } from '@testagent/shared';
 import { api } from '../api';
 import AgentConfigPanel from '../components/AgentConfigPanel';
+import P8DealPanel from '../components/P8DealPanel';
 
 /** LLM judge 提示词：保存后在下一次运行生效，经子进程环境注入 provider */
 function JudgePromptPanel() {
@@ -175,6 +176,7 @@ export default function SettingsPage() {
         defaultActiveKey="agents"
         items={[
           { key: 'agents', label: 'Agent 配置', children: <AgentConfigPanel /> },
+          { key: 'deal', label: '交易配置', children: <P8DealPanel /> },
           { key: 'script', label: '话术查询', children: <ScriptQueryPanel /> },
           { key: 'judge', label: '提示词配置', children: <JudgePromptPanel /> },
         ]}

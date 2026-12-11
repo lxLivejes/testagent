@@ -23,10 +23,7 @@ function caseRow(id: string, sortOrder: number, record: Record<string, unknown>)
     record: {
       id,
       custId: `CUST-${id}`,
-      txCode: 'LN010013',
-      message: `<REQUEST><user_id>${id}</user_id></REQUEST>`,
-      sqls: [],
-      assertions: [{ path: '//result_code', op: 'eq', value: '0000' }],
+      testData: [],
       ...record,
     },
     updated_at: null,
@@ -41,6 +38,17 @@ function makeStore(): RunFakeStore {
       {
         key: 'p8.scriptQuery',
         value: { sql: 'select script_content from t_call where cust_id = ${custId}' },
+        updated_at: new Date(),
+      },
+      {
+        key: 'p8.deal',
+        value: {
+          txCode: 'LN010013',
+          messageTemplate: '{{body}}',
+          vars: { body: '<REQUEST><user_id>${custId}</user_id></REQUEST>' },
+          sqls: [],
+          assertions: [{ path: '//result_code', op: 'eq', value: '0000' }],
+        },
         updated_at: new Date(),
       },
     ],
@@ -125,7 +133,10 @@ function resultFor(
         success: status === 'PASSED' || status === 'SKIP',
         status,
         send_duration_ms: 1200,
-        ...(status === 'ERROR' ? { error: '发报文失败' } : {}),
+        // PI 只在本条报文真发出去时回传流水号；ERROR 用例没有该字段
+        ...(status === 'ERROR'
+          ? { error: '发报文失败' }
+          : { serial_num: '88882026121112000123456789' }),
       },
     ],
   };
@@ -179,7 +190,7 @@ describe('P8 执行器', () => {
       cases: [
         {
           case_no: 'c1',
-          vars: { body: '<REQUEST><user_id>c1</user_id></REQUEST>' },
+          vars: { body: '<REQUEST><user_id>CUST-c1</user_id></REQUEST>' },
         },
       ],
     });
@@ -198,7 +209,7 @@ describe('P8 执行器', () => {
 
     const payload = outcome.payload as {
       kind: string;
-      results: Array<{ caseId: string; status: string }>;
+      results: Array<{ caseId: string; status: string; serialNum?: string }>;
       analysis: { results: unknown[] };
     };
     expect(payload.kind).toBe('p8');
@@ -207,6 +218,9 @@ describe('P8 执行器', () => {
     expect(payload.results[0]).toMatchObject({ script: '实际话术' });
     expect(payload.results[1]).toMatchObject({ script: '实际话术' });
     expect(payload.results[2]?.script).toBeUndefined();
+    // PI 返回的 serial_num 透传为 serialNum；ERROR（没发报文）不带该字段
+    expect(payload.results[0]?.serialNum).toBe('88882026121112000123456789');
+    expect(payload.results[2]?.serialNum).toBeUndefined();
     // SKIP 不进入 analysis，避免被当成失败或通过
     expect(payload.analysis.results).toHaveLength(2);
     expect((payload.analysis.results[0] as { response: { output: string } }).response.output).toBe(
@@ -287,13 +301,26 @@ describe('P8 执行器', () => {
     expect(outcome.status).toBe('succeeded');
   });
 
-  it('用例报文模板与变量原样传给 PI', async () => {
+  it('测试数据代入交易配置的变量值与埋数 SQL', async () => {
     const store = makeStore();
+    store.settings = store.settings!.map((row) =>
+      row.key === 'p8.deal'
+        ? {
+            ...row,
+            value: {
+              txCode: 'LN010013',
+              messageTemplate: '{{body}}',
+              vars: { body: '<REQUEST><id>${custId}</id><p>{{parm_a}}</p></REQUEST>' },
+              sqls: ['update t set v = ${parm_a} where c = ${custId}'],
+              assertions: [],
+            },
+          }
+        : row,
+    );
     store.cases[0]!.record = {
       ...(store.cases[0]!.record as Record<string, unknown>),
-      message: undefined,
-      messageTemplate: '<REQUEST><id>{{custId}}</id></REQUEST>',
-      vars: { custId: 'C001' },
+      custId: 'C001',
+      testData: [{ key: 'parm_a', value: '123', remark: '参数1' }],
     };
     const db = makeFakeRunDb(store);
     const calls: P8ExecBatchInput[] = [];
@@ -314,8 +341,124 @@ describe('P8 执行器', () => {
       isCancelled: async () => false,
     });
 
+    expect(calls[0]!.message_template).toBe('{{body}}');
+    expect(calls[0]!.cases[0]!.vars).toEqual({
+      body: '<REQUEST><id>C001</id><p>123</p></REQUEST>',
+    });
+    expect(calls[0]!.cases[0]!.sqls).toEqual(['update t set v = 123 where c = C001']);
+  });
+
+  it('模板引用 {{custId}} 时自动注入用例客户编号', async () => {
+    const store = makeStore();
+    store.settings = store.settings!.map((row) =>
+      row.key === 'p8.deal'
+        ? {
+            ...row,
+            value: {
+              txCode: 'LN010013',
+              messageTemplate: '<REQUEST><id>{{custId}}</id></REQUEST>',
+              vars: {},
+              sqls: [],
+              assertions: [],
+            },
+          }
+        : row,
+    );
+    const db = makeFakeRunDb(store);
+    const calls: P8ExecBatchInput[] = [];
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      paramQuery: vi.fn(async () => scriptResult()),
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => {
+        calls.push(input);
+        return resultFor(input, 'PASSED');
+      }),
+    });
+
+    await executeP8Run({
+      db,
+      run: makeRun({ case_ids: ['c1'] }),
+      agentConfig: agentConfig(),
+      writer: makeWriter(),
+      isCancelled: async () => false,
+    });
+
     expect(calls[0]!.message_template).toBe('<REQUEST><id>{{custId}}</id></REQUEST>');
-    expect(calls[0]!.cases[0]!.vars).toEqual({ custId: 'C001' });
+    expect(calls[0]!.cases[0]!.vars).toEqual({ custId: 'CUST-c1' });
+  });
+
+  it('缺少测试数据时该用例记 ERROR，其他用例继续', async () => {
+    const store = makeStore();
+    store.settings = store.settings!.map((row) =>
+      row.key === 'p8.deal'
+        ? {
+            ...row,
+            value: {
+              txCode: 'LN010013',
+              messageTemplate: '{{body}}',
+              vars: { body: '<REQUEST>${parm_a}</REQUEST>' },
+              sqls: [],
+              assertions: [],
+            },
+          }
+        : row,
+    );
+    store.cases[0]!.record = {
+      ...(store.cases[0]!.record as Record<string, unknown>),
+      testData: [],
+    };
+    store.cases[1]!.record = {
+      ...(store.cases[1]!.record as Record<string, unknown>),
+      testData: [{ key: 'parm_a', value: '123' }],
+    };
+    const db = makeFakeRunDb(store);
+    const calls: P8ExecBatchInput[] = [];
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      paramQuery: vi.fn(async () => scriptResult()),
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => {
+        calls.push(input);
+        return resultFor(input, 'PASSED');
+      }),
+    });
+
+    const outcome = await executeP8Run({
+      db,
+      run: makeRun({ case_ids: ['c1', 'c2'] }),
+      agentConfig: agentConfig(),
+      writer: makeWriter(),
+      isCancelled: async () => false,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(outcome.results[0]).toMatchObject({
+      caseId: 'c1',
+      status: 'ERROR',
+      error: expect.stringContaining('parm_a'),
+    });
+    expect(outcome.results[1]).toMatchObject({ caseId: 'c2', status: 'PASSED' });
+    expect(outcome.status).toBe('succeeded');
+  });
+
+  it('交易配置未配置时运行直接失败', async () => {
+    const store = makeStore();
+    store.settings = store.settings!.filter((row) => row.key !== 'p8.deal');
+    const db = makeFakeRunDb(store);
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      paramQuery: vi.fn(async () => scriptResult()),
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => resultFor(input, 'PASSED')),
+    });
+
+    await expect(
+      executeP8Run({
+        db,
+        run: makeRun({ case_ids: ['c1'] }),
+        agentConfig: agentConfig(),
+        writer: makeWriter(),
+        isCancelled: async () => false,
+      }),
+    ).rejects.toThrow('交易配置未配置');
   });
 
   it('本地检查只写入结果明细，不改变 PI 四态与通过率', async () => {

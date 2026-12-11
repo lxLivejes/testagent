@@ -96,8 +96,7 @@ describe('P8 用例 record 归一化', () => {
   const base = {
     id: 'p8-1',
     custId: 'C001',
-    txCode: 'LN010013',
-    message: '<REQUEST/>',
+    testData: [],
   };
 
   it('保留与对话用例同名的评测字段', () => {
@@ -126,7 +125,42 @@ describe('P8 用例 record 归一化', () => {
     expect(record.expected_script_contains).toEqual([]);
     expect(record.forbidden).toEqual([]);
     expect(record.expected_facts).toEqual([]);
+    expect(record.testData).toEqual([]);
 
     expect(() => normalizeP8CaseRecord('p8-set', { ...base, expected_facts: [[1]] })).toThrow();
+  });
+
+  it('交易字段已移到全局配置，用例只保留测试数据', () => {
+    const record = normalizeP8CaseRecord('p8-set', {
+      ...base,
+      txCode: 'LN010013',
+      message: '<REQUEST/>',
+      vars: { body: 'x' },
+      testData: [{ key: 'parm_a', value: '123', remark: '参数1' }],
+    });
+
+    expect(record.txCode).toBeUndefined();
+    expect(record.message).toBeUndefined();
+    expect(record.vars).toBeUndefined();
+    expect(record.testData).toEqual([{ key: 'parm_a', value: '123', remark: '参数1' }]);
+  });
+
+  it('测试数据参数重复或占用 custId 时直接报错', () => {
+    expect(() =>
+      normalizeP8CaseRecord('p8-set', {
+        ...base,
+        testData: [
+          { key: 'parm_a', value: '1' },
+          { key: 'parm_a', value: '2' },
+        ],
+      }),
+    ).toThrow('参数字段重复');
+
+    expect(() =>
+      normalizeP8CaseRecord('p8-set', {
+        ...base,
+        testData: [{ key: 'custId', value: 'C1' }],
+      }),
+    ).toThrow('custId');
   });
 });

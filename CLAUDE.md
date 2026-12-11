@@ -54,6 +54,7 @@ apps/server/src/
   modules/case-sets/     评测集（cases.suite / runs.type 的归属）
   modules/pi/            PI 环境目录代理（安全投影，不泄露 targetDb 凭据）
   modules/script-query/  话术查询 SQL 受限解析 + param-query 轮询
+  modules/settings/      全局配置（judge 提示词 / P8 话术 SQL / P8 交易配置）
   test/*.test.ts         Vitest 单测与路由契约测试
 packages/db/
   migrations/NNN_*.sql   只增不改；已应用的迁移禁止编辑
@@ -73,7 +74,7 @@ apps/web/src/
 - `dist/` 是构建产物，只改 `src/`，不要手改。
 - Promptfoo provider（`providers/`）是评测链路的一部分：生成的运行配置只含确定性断言，密钥只经子进程环境注入（见 §9）。LLM judge（`providers/agui-stream.js`）优先直连 OpenAI 兼容接口（`JUDGE_API_BASE_URL` / `JUDGE_API_KEY` / `JUDGE_MODEL`），未配置时回退外部 `/api/judge`。评测对象是模型最终回复的正文：provider 提取 `【话术正文】…【话术正文结束】` 作为 `output`（无标记回退全文），断言与 judge 只读 `output`，完整原文放 `metadata.rawOutput`。
 - 两条评测线并存：对话 Agent（`kind=chat` → Promptfoo → AG-UI/SSE 话术）与 P8 接口测试（`kind=p8` → PI `p8-exec` → `param-query` 轮询取话术）。新增能力不要改动现有 Promptfoo 分支的语义；`runs.executor` 决定执行器，P8 结果组装成与 Promptfoo 同构的 analysis 行以复用趋势/基线/人工判定。
-- P8 链路：批量接口只传 1 条 case（`message_template` + `vars`），完成后按配置 SQL 每 10 秒轮询被测库取话术、最多 10 分钟；`SKIP` 是未判定、不进通过率分母，取不到话术 / 连续 3 次查询失败记 `ERROR`。`p8-exec` 用 Agent 的执行环境 `p8.envCode`，`param-query` 用话术环境 `p8.scriptEnvCode`（未配置回退执行环境）。PI 的 `p8-exec` / `param-query` 免鉴权，只有环境列表需要服务账号登录；环境列表只回传 code/name/mode/enabled/targetDbType。P8 用例与对话用例共用评测字段（`expected_tool` / `expected_tool_args` / `expected_script_contains` / `forbidden` / `expected_facts`）：拿到话术后本地检查包含 / 禁止 / 关键事实，结果写 `scriptChecks` 仅展示，不改变 PI 四态、通过率与分析维度；P8 没有工具调用元数据，工具字段仅保存配置、暂不判定。
+- P8 链路：交易码、报文 / 模板、变量、埋数 SQL、检查点放在「配置管理 → 交易配置」的全局单条配置（`app_settings` key `p8.deal`），P8 用例不选交易配置，运行时自动关联；用例只存客户编号、测试数据（`testData` 的 key/value/remark）和评测字段。运行期先用 `testData + custId` 代入变量值里的 `${name}` / `{{name}}` 和埋数 SQL 的 `${name}`，再交给 PI 渲染模板；交易配置引用的参数缺少测试数据时该用例记 `ERROR`，其余用例继续。批量接口只传 1 条 case（`message_template` + `vars`），完成后按配置 SQL 每 10 秒轮询被测库取话术、最多 10 分钟；`SKIP` 是未判定、不进通过率分母，取不到话术 / 连续 3 次查询失败记 `ERROR`。`p8-exec` 用 Agent 的执行环境 `p8.envCode`，`param-query` 用话术环境 `p8.scriptEnvCode`（未配置回退执行环境）。PI 的 `p8-exec` / `param-query` 免鉴权，只有环境列表需要服务账号登录；环境列表只回传 code/name/mode/enabled/targetDbType。P8 用例与对话用例共用评测字段（`expected_tool` / `expected_tool_args` / `expected_script_contains` / `forbidden` / `expected_facts`）：拿到话术后本地检查包含 / 禁止 / 关键事实，结果写 `scriptChecks` 仅展示，不改变 PI 四态、通过率与分析维度；P8 没有工具调用元数据，工具字段仅保存配置、暂不判定。PI 批量结果里的 `serial_num`（平台生成的报文流水号，模板无流水号标签 / 埋数失败时缺省）透传为 `serialNum`，运行详情 P8 明细表以「流水号」列展示，空值显示 `-`。
 
 ## 4. 协作与变更纪律
 
@@ -207,7 +208,8 @@ apps/web/src/
   - 路由契约：鉴权 401、Zod 400、未知路由 404、健康检查 503 包络（`Fastify().inject()` + fake db）；
   - 趋势映射：逐轮分数透传、历史运行回落整体均分、部分运行不把未选用例补成失败点；
   - Promptfoo 运行器状态机（成功/断言失败/非零退出/用户取消/超时/缺二进制）、运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）；
-  - PI 接入：token 单飞 / 401 重登 / 环境安全投影、P8 执行器四态映射与 SKIP 口径、话术 SQL 解析与轮询（命中 / 超时 / 连续失败 / 取消）、评测集与 P8 运行创建契约。
+  - PI 接入：token 单飞 / 401 重登 / 环境安全投影、P8 执行器四态映射与 SKIP 口径、话术 SQL 解析与轮询（命中 / 超时 / 连续失败 / 取消）、评测集与 P8 运行创建契约；
+  - P8 交易配置：settings 读写契约、报文 / 模板二选一、变量与测试数据参数代入、缺参数记 ERROR。
 - DB / 集成测试待补，需单独标记，默认 `npm test` 不依赖外部环境。
 - 修 bug 先补能复现的测试；性能相关工具（worker、轮询、批写）也要有测试。
 - CI（`.github/workflows/ci.yml`）执行：`format:check → lint → typecheck → test → build`。
@@ -240,7 +242,7 @@ apps/web/src/
 | 参数校验 | 每个入口 Zod | body / query / params 均 Zod | 已对齐 |
 | 列表分页 | 增长列表都分页 | runs / cases / baselines 均 `page/pageSize`，上限 100 | 已对齐 |
 | 鉴权 | 逐路由 authenticate | 受保护路由统一挂 `preHandler` scope；`API_TOKEN` 可选 | 已对齐；SSO 待接 |
-| 测试 | Vitest 分层 | 103 个单测/契约测试；DB 集成测试待补 | 部分完成 |
+| 测试 | Vitest 分层 | 121 个单测/契约测试；DB 集成测试待补 | 部分完成 |
 | lint / format / CI | 建议补齐 | ESLint + Prettier + GitHub Actions | 已补齐 |
 | 部署 | 多服务 compose + Dockerfile + healthcheck | 多阶段 Dockerfile + app/db compose + healthcheck | 已对齐（前端由 Fastify 托管） |
 | 日志写入 | 攒批写 | `RunLogWriter` 满 20 条 / 5 秒 flush | 已对齐 |
