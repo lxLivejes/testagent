@@ -15,9 +15,17 @@ const SEVERITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 /** 任务完成度按严重级别加权：P0 不完成比 P2 不完成严重得多 */
 const SEVERITY_WEIGHTS: Record<string, number> = { P0: 5, P1: 3, P2: 1, P3: 1 };
 
+/** 对话评测的默认权重；新评测集没有单独配置时沿用内置 collection-agent 口径 */
+const DEFAULT_QUALITY_WEIGHTS: Record<string, number> = {
+  facts: 25,
+  reference: 25,
+  boundary: 10,
+  tool: 5,
+};
+
 /** 质量维度权重；metric 名称与 config.ts 生成的断言保持一致 */
 export const QUALITY_WEIGHTS: Record<string, Record<string, number>> = {
-  'collection-agent': { facts: 25, reference: 25, boundary: 10, tool: 5 },
+  'collection-agent': DEFAULT_QUALITY_WEIGHTS,
 };
 
 type Json = Record<string, unknown>;
@@ -531,7 +539,7 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     cases.find((c) => c.suite)?.suite ||
     (cases.some((c) => c.metrics.evidence || c.metrics.filters) ? 'retrieval' : 'answer');
 
-  const weights = QUALITY_WEIGHTS[suite] ?? {};
+  const weights = QUALITY_WEIGHTS[suite] ?? DEFAULT_QUALITY_WEIGHTS;
   const metricNames = new Set<string>();
   for (const item of cases) for (const name of Object.keys(item.metrics)) metricNames.add(name);
   const byMetric: Record<string, number | null> = {};
@@ -582,7 +590,9 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
   const factMetric = suite === 'collection' ? 'match' : 'facts';
   const factAvg = byMetric[factMetric];
   const factErrorRate = factAvg === null || factAvg === undefined ? null : 1 - factAvg;
-  const citationMetric = suite === 'collection-agent' ? 'tool' : 'citation';
+  // 对话评测集生成的是 tool 维度；只有历史检索类套件才有 citation
+  const citationMetric =
+    suite === 'collection-agent' || !('citation' in byMetric) ? 'tool' : 'citation';
   const citationAvg = byMetric[citationMetric];
   const citationAccuracy = citationAvg === null || citationAvg === undefined ? null : citationAvg;
 

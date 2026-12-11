@@ -102,7 +102,7 @@ PI_ENV_CACHE_TTL_MS=60000
 
 1. 在「配置管理 → Agent 配置」新建类型为「P8 接口测试」的 Agent，选择 PI 执行环境；如果话术库在另一个环境，再选「话术环境」，留空则与执行环境相同。两个环境都需配被测库。
 2. 在「配置管理 → 交易配置」保存**全局单条**交易配置：交易码、报文 / 模板、变量、埋数 SQL、检查点。所有 P8 用例共用这一条，用例里不再选择交易配置。
-3. 在「评测集」新建 P8 评测集，录入 P8 用例（客户编号、测试数据、期望话术）。测试数据一行一个参数，例如 `parm_a = 123`；交易配置的变量值 / 埋数 SQL 里用 `${parm_a}` 或 `{{parm_a}}` 引用，客户编号自动作为 `${custId}`。
+3. 在「评测集」新建 P8 评测集（对话评测则新建「对话（Promptfoo）」评测集并录入对话用例），录入 P8 用例（客户编号、测试数据、期望话术）。测试数据一行一个参数，例如 `parm_a = 123`；交易配置的变量值 / 埋数 SQL 里用 `${parm_a}` 或 `{{parm_a}}` 引用，客户编号自动作为 `${custId}`。
 4. 在「配置管理 → 话术查询」保存 SQL，例如
    `select script_content from t_collection_call where cust_id = ${custId}`。仅支持 `select 单列 from 单表 where ... = ${custId}`，可追加 `and 列 = 值`；不支持 `order by / limit / join / 注释 / 分号`。
 5. 发起运行时不再填写「PI 操作人」：P8 运行自动使用服务端 `PI_API_USERNAME`（专用服务账号）作为报告归属与团队作用域执行人；未配置时由 PI 端默认。
@@ -158,13 +158,14 @@ GET    /api/health
 GET    /api/meta
 GET    /api/pi/environments      PI 环境目录（仅 p8_exec / enabled；不含 targetDb 凭据）
 GET    /api/case-sets            评测集列表
-POST   /api/case-sets            { name, kind: p8, description? }
+POST   /api/case-sets            { name, kind: promptfoo | p8, description? }
 PUT    /api/case-sets/:id        { name?, description? }
 DELETE /api/case-sets/:id        集合下有用例/运行时拒绝删除
 GET    /api/runs?page=&pageSize=&type=&status=&seq=&tags=
         seq 为运行编号（RUN0000001 中的数字）；tags 逗号分隔，命中运行涉及用例的任一标签
 POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds? }
-        type 是评测集 id；collection-agent 需 AG-UI Agent，P8 评测集需 P8 Agent
+        type 是评测集 id；对话评测集选对话 Agent（collection-agent 仍要求 AG-UI，
+        其余按 Agent 的 SSE / AG-UI 响应格式自动匹配），P8 评测集需 P8 Agent
 GET    /api/runs/:id
 POST   /api/runs/:id/cancel
 GET    /api/runs/:id/log?tail=2000
@@ -209,8 +210,9 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **元数据、日志、结果都在 PG**：`agents / runs / cases / baselines / run_results / run_configs / run_logs / app_settings`。单次结果只有几百 KB，暂不拆对象存储。
 - **配置页**：Agent 连接/鉴权配置与 LLM judge 提示词统一放在「配置」页；提示词存 `app_settings`，未保存时使用内置默认值，删除即恢复默认。
 - **Agent 密钥**：密码/token 存在 `agents.config`，列表接口只返回 `hasPassword / hasToken`；编辑时留空表示沿用。
+- **对话 Agent 请求/响应**：SSE provider 同时兼容标准 `event: chunk` + `content` 和 `data.type` 事件（`type=answer` 累积 `delta`，`thinking` 等忽略，事件间可以没有空行）；Agent 表单的「mode 字段」留空时不发送 `mode`（部分接口会按 mode 改变回答风格），开启「每次请求生成 conversationId」后每个用例使用新的 UUID。额外请求字段可通过 `config.request.extraBody` 写入。
 - **Agent 类型**：`config.kind = chat`（对话 API，现有评测链路）、`llm`（单轮 LLM，配置项待定，仅记录类型，暂不参与评测）或 `p8`（P8 接口测试，非对话）。P8 绑定执行环境 `p8.envCode`（p8-exec 发报文/埋数）与可选的话术环境 `p8.scriptEnvCode`（param-query 查话术；留空回退执行环境）。未设置 `kind` 的历史配置按 `chat` 处理。P8 Agent 的环境在保存时校验 PI 环境列表，环境不存在/停用直接 400；PI 不可用返回 503。
-- **评测集**：`case_sets(id, name, kind, description)`，`kind = promptfoo | p8`；`cases.suite = case_sets.id`，`runs.type = case_sets.id`。迁移 007 预置 `collection-agent`，历史数据口径不变；`runs.executor = promptfoo | p8 | demo` 决定执行器。新建对话评测集暂被拒绝（执行配置目前只认内置 collection-agent），P8 评测集可自由新建。
+- **评测集**：`case_sets(id, name, kind, description)`，`kind = promptfoo | p8`；`cases.suite = case_sets.id`，`runs.type = case_sets.id`。迁移 007 预置 `collection-agent`，历史数据口径不变；`runs.executor = promptfoo | p8 | demo` 决定执行器。对话评测集与 P8 评测集都可自由新建：对话评测集的运行配置按用例生成 Promptfoo YAML，Agent 选择不再限制为 AG-UI（内置 `collection-agent` 保持 AG-UI 口径），质量维度沿用默认权重（facts 25 / reference 25 / boundary 10 / tool 5）。
 - **P8 执行**：`runs.executor = p8` 时 Runner 逐条调用 PI `POST /api/p8-exec`（`cases` 只放 1 条，报文模板为 `{{body}}` + vars），映射 `PASSED / FAILED / SKIP / ERROR`；结果同时组装成与 Promptfoo 同构的 analysis 行，复用趋势、基线与人工判定。请求已发出才轮询话术；`SKIP` 不进分析。PI 调用超时/参数错误不重试（非幂等），整轮记 failed。P8 用例可配置与对话用例同名的评测字段（`expected_tool` / `expected_tool_args` / `expected_script_contains` / `forbidden` / `expected_facts`；预期事实的备注按索引对齐存 `expected_facts_remarks`，仅展示）；拿到话术后本地执行包含 / 禁止 / 关键事实检查，结果写入 `scriptChecks` 只在运行详情展示，不改变 PI 四态、通过率与分析维度；工具调用在 P8 链路没有元数据，字段仅保存配置、暂不判定。PI 批量结果里的 `serial_num`（平台生成的报文流水号，模板无流水号标签 / 埋数失败时缺省）透传为 `serialNum`，运行详情 P8 明细表以「流水号」列展示（26 位定长、可复制），空值显示 `-`。
 - **话术轮询**：业务系统异步写库后，按「配置管理 → 话术查询」的 SQL 调 PI `/api/param-query`（免鉴权），每 10 秒一次、最多 10 分钟；连续 3 次查询失败直接收口。话术写入 `actualScript`；超时/查询失败该用例记 `ERROR`。SQL 只支持受限的 `select 单列 from 单表 where ... = ${custId}`，保存时即校验。
 - **队列**：当前是单进程内存队列 + Demo 执行器，同一时间只跑一个；服务重启会把未完成的运行标为 `interrupted`。
@@ -218,7 +220,7 @@ GET    /api/trends/cases?suite=&days=90   用例维度热点数据（逐用例�
 - **鉴权**：除健康检查外的 API 注册在带 `preHandler` 鉴权的 scope 内，新路由自动受保护。
 - **迁移**：按文件名排序执行，`_migrations` 记录 checksum，应用时加 PostgreSQL advisory lock，多实例同时启动也安全。
 - **用例编辑**：`cases(suite, id, record)` 是用例的唯一来源（由 `packages/db/seeds` 初始化）。`POST/PUT/DELETE /api/cases` 支持新建、编辑、删除；服务端归一化 query 必填、id 安全字符、tags/severity/repeat 默认值，列表字段统一成数组，未在表单中的字段原样保留。新建用例不传 `record.id` 时由全局计数表（`run_counters.name = 'case'`）生成 `TC-000001` 格式编号，计数与插入同事务。列表支持按用例名称（P8 `name` / 对话 `title`、`query`）与标签筛选，标签多选取任一命中。编辑后下一次运行生效，已完成的运行与基线是快照，不受影响。点击「套件」列可直接打开该用例的编辑弹窗。操作列「趋势」会跳到趋势页并定位到该用例（带入 `type` 与 `case` 查询参数）。催收套件的「预期工具」可选「无（不做工具调用评测）」，此时不写 `expected_tool / expected_tool_args`，运行配置不会生成 tool 断言。编辑弹窗还支持「预期行为」（`expected_behavior`：answer / abstain / clarify）、「拒答关键词」（`abstain_patterns`）与「话术必须包含」（`expected_script_contains`，全部命中）。旧用例里的 `expected_script_not_contains` 在编辑时合并进「禁止出现」，保存后统一写成 `forbidden`；运行配置仍兼容读取旧字段。
-- **Promptfoo 真实评测**：`type=collection-agent`（催收话术）的运行生成 Promptfoo YAML。collection-agent 断言为 tool/facts/boundary/reference（需选择 AG-UI Agent），断言带 `metric` 供分析使用；boundary 断言同时检查禁用词（含旧 `expected_script_not_contains`）、话术必须包含、预期行为（abstain 要求命中拒答关键词，clarify 要求有追问）与空回答；未设置预期工具的用例只生成其余断言，评分时按实际维度重新归一化权重。collection-agent 的 `vars` 含 `query` 与 `expected_script`，后者供 provider 的 LLM judge 与结果页话术对比使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。provider 只把模型回复中 `【话术正文】…【话术正文结束】` 的正文作为 `output`（无标记时回退全文），完整原文保留在 `metadata.rawOutput`；断言与 LLM judge 均只评正文，避免把分析前言里的合规声明误判成禁用词。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`；结果 JSON 产出即按执行完成（`succeeded`）落库，用例失败/执行错误只体现在 summary 与 error 说明（`断言失败 N 条 / 执行错误 M 条：<原始错误>`）；Provider 元数据里的执行错误（如 AG-UI `RUN_ERROR`、目标 Agent 429）按行归入 `errors`，不再混作断言失败，`failed` 仅表示超时、引擎崩溃等平台侧故障。
+- **Promptfoo 真实评测**：任意 `kind=promptfoo` 的评测集按用例生成 Promptfoo YAML；内置 `collection-agent`（催收话术）断言为 tool/facts/boundary/reference（需选择 AG-UI Agent），其他对话评测集按 Agent 的 SSE / AG-UI 响应格式选择 provider，断言带 `metric` 供分析使用；boundary 断言同时检查禁用词（含旧 `expected_script_not_contains`）、话术必须包含、预期行为（abstain 要求命中拒答关键词，clarify 要求有追问）与空回答；未设置预期工具的用例只生成其余断言，评分时按实际维度重新归一化权重。collection-agent 的 `vars` 含 `query` 与 `expected_script`，后者供 provider 的 LLM judge 与结果页话术对比使用。密钥不写进配置，只通过子进程 `EVAL_AGENT_CONFIG` 注入；Agent 鉴权配置由 `providers/*` 的 `resolveAgentConfig` 解析（YAML → 环境变量）。provider 只把模型回复中 `【话术正文】…【话术正文结束】` 的正文作为 `output`（无标记时回退全文），完整原文保留在 `metadata.rawOutput`；断言与 LLM judge 均只评正文，避免把分析前言里的合规声明误判成禁用词。运行状态由子进程退出码与结果 JSON 汇总，落库 `exit_code / engine / case_ids / summary`；结果 JSON 产出即按执行完成（`succeeded`）落库，用例失败/执行错误只体现在 summary 与 error 说明（`断言失败 N 条 / 执行错误 M 条：<原始错误>`）；Provider 元数据里的执行错误（如 AG-UI `RUN_ERROR`、目标 Agent 429）按行归入 `errors`，不再混作断言失败，`failed` 仅表示超时、引擎崩溃等平台侧故障。
 - **评分分析**：`GET /api/runs/:id/analysis` 读取 `run_results` 里的 Promptfoo 结果，按 suite 权重聚合维度分（collection-agent：facts 25 / reference 25 / boundary 10 / tool 5），并计算 passK、flaky、通过率；judge 失败时跳过 reference 维度并重新归一化权重。得分明细里未参与评分的维度（如选择「无」时的 tool）在「计入总分」列显示「不涉及」。同时返回每条用例的预期话术与每次运行的实际话术（从 `response.output` 提取 `【话术正文】…【话术正文结束】`，旧运行回退到 cases 表的 `expected_script`），前端提供并排 diff。若该 suite 已有基线，同时返回基线摘要与逐条对比（回归 / 修好 / 新增 / 缺失）。
 - **人工判定**：是否通过由人按每次执行判定（`run_case_verdicts`，主键 `run_id + case_id + run_index`，迁移 004），`PUT /api/runs/:id/verdicts` 设置或清除；未判定的执行不计入通过率与通过/失败汇总。断言 passK、通过率、flaky 仍作为自动参考展示，运行状态只表示执行结果。趋势只使用质量分，不接入人工判定。
 - **运行编号**：`runs.seq` 由 `run_counters` 在创建运行的事务内分配，全局递增；页面展示为 `RUN0000001`，运行 ID（UUID）只用于接口寻址，不再出现在列表/详情标题里。历史运行在迁移时按创建时间回填编号。

@@ -559,13 +559,19 @@ export default function CasesPage() {
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
   const runKind = selectedType?.kind;
 
-  // P8 评测集只接受 P8 Agent；对话评测集沿用 AG-UI 过滤，单轮 LLM 暂不参与
+  // P8 评测集只接受 P8 Agent；对话评测集接受 SSE / AG-UI 对话 Agent，
+  // 只有内置 collection-agent 仍要求 AG-UI；单轮 LLM 暂不参与
+  const runAguiOnly = selectedType?.id === 'collection-agent';
   const agentOptions = (agents.data ?? [])
     .filter((agent) => {
       const kind = agent.config.kind ?? 'chat';
       if (runKind === 'p8') return kind === 'p8';
       if (runKind === 'promptfoo') {
-        return kind !== 'llm' && kind !== 'p8' && agent.config.response.format === 'agui';
+        return (
+          kind !== 'llm' &&
+          kind !== 'p8' &&
+          (!runAguiOnly || agent.config.response.format === 'agui')
+        );
       }
       return false;
     })
@@ -659,15 +665,14 @@ export default function CasesPage() {
       setSetEditorOpen(true);
       return;
     }
-    const kind = typeBySuite.get(suite)?.kind;
     caseForm.resetFields();
     caseForm.setFieldsValue({
       suite,
       id: '',
       severity: 'P2',
       repeat: 1,
-      // P8 评测集 id 是 UUID，不能当标签；默认留空，由用户自行填写
-      tags: kind === 'p8' ? [] : [suite],
+      // 只有内置 collection-agent 用 suite 作为默认标签；新建评测集 id 是 UUID，不能当标签
+      tags: suite === 'collection-agent' ? [suite] : [],
       // 对话用例默认值
       query: '',
       title: '',
@@ -1212,7 +1217,7 @@ export default function CasesPage() {
         <Form
           form={caseSetForm}
           layout="vertical"
-          initialValues={{ kind: 'p8', description: '' }}
+          initialValues={{ kind: 'promptfoo', description: '' }}
           onFinish={(values) => createCaseSet.mutate(values)}
         >
           <Form.Item
@@ -1223,13 +1228,19 @@ export default function CasesPage() {
             <Input placeholder="例如 额度准入回归" />
           </Form.Item>
           <Form.Item name="kind" label="类型" rules={[{ required: true }]}>
-            <Select options={[{ value: 'p8', label: 'P8' }]} disabled />
+            <Select
+              options={[
+                { value: 'promptfoo', label: '对话（Promptfoo）' },
+                { value: 'p8', label: 'P8 接口测试' },
+              ]}
+            />
           </Form.Item>
           <Form.Item name="description" label="说明">
             <Input.TextArea rows={3} placeholder="可选" />
           </Form.Item>
           <Typography.Text type="secondary">
-            评测集是用例与运行的归属；P8 评测集需要选择 P8 类型的 Agent 才能发起运行。
+            评测集是用例与运行的归属；对话评测集选择对话 Agent，P8 评测集需要选择 P8 类型的 Agent
+            才能发起运行。
           </Typography.Text>
         </Form>
       </Modal>

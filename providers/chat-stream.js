@@ -7,19 +7,17 @@ const {
   getPath,
 } = require('./_client');
 
-function parseBlock(block) {
-  let event = 'message';
-  const data = [];
-  for (const line of block.split('\n')) {
-    if (line.startsWith('event:')) event = line.slice(6).trim();
-    else if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-  }
-  if (!data.length) return null;
-  const raw = data.join('\n');
+/**
+ * 有些接口不在事件之间加空行，而是每行一条完整的 `data: {...}`。
+ * 当前缓冲里的 data 行能解析成 JSON 时，就认为上一条事件已结束。
+ */
+function isCompleteJson(lines) {
+  if (!lines.length) return false;
   try {
-    return { event, data: JSON.parse(raw) };
+    JSON.parse(lines.join('\n'));
+    return true;
   } catch {
-    return { event, data: raw };
+    return false;
   }
 }
 
@@ -50,6 +48,10 @@ module.exports = class ChatStreamProvider {
     body[req.messageField || 'message'] = prompt;
     if (req.mode && req.modeField) body[req.modeField] = req.mode;
     if (req.teamId && req.teamIdField) body[req.teamIdField] = req.teamId;
+    // 每个用例独立会话，避免上下文串味
+    if (req.conversationId) {
+      body[req.conversationIdField || 'conversationId'] = crypto.randomUUID();
+    }
     return body;
   }
 
@@ -83,7 +85,7 @@ module.exports = class ChatStreamProvider {
     }
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`chat ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`chat ${res.status} (POST ${url}): ${text.slice(0, 300)}`);
     }
 
     if (format === 'json') {
@@ -123,25 +125,70 @@ module.exports = class ChatStreamProvider {
     const toolCalls = [];
     const toolResults = [];
     const errors = [];
+    let eventName = 'message';
+    let dataLines = [];
+
+    const handle = (evt) => {
+      // 部分接口把事件类型放在 data.type（如 thinking / answer），优先于 SSE event 行
+      const type =
+        evt.data && typeof evt.data === 'object' && typeof evt.data.type === 'string'
+          ? evt.data.type
+          : evt.event;
+      if (type === chunkEvent || type === 'answer') {
+        const content =
+          getPath(evt.data, cfg.response.chunkContentPath || 'content') ??
+          getPath(evt.data, 'delta') ??
+          getPath(evt.data, 'text') ??
+          (typeof evt.data === 'string' ? evt.data : undefined);
+        if (content !== undefined && content !== null) answer += String(content);
+      } else if (type === toolCallEvent) toolCalls.push(evt.data);
+      else if (type === toolResultEvent) toolResults.push(evt.data);
+      else if (type === errorEvent) errors.push(evt.data);
+    };
+
+    const dispatch = () => {
+      if (!dataLines.length) {
+        eventName = 'message';
+        return;
+      }
+      const raw = dataLines.join('\n');
+      let data;
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = raw;
+      }
+      handle({ event: eventName, data });
+      eventName = 'message';
+      dataLines = [];
+    };
+
+    const processLine = (line) => {
+      if (line === '') {
+        dispatch();
+        return;
+      }
+      if (line.startsWith('event:')) {
+        if (isCompleteJson(dataLines)) dispatch();
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        if (isCompleteJson(dataLines)) dispatch();
+        dataLines.push(line.slice(5).trimStart());
+      }
+    };
 
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       let idx;
-      while ((idx = buf.indexOf('\n\n')) >= 0) {
-        const evt = parseBlock(buf.slice(0, idx));
-        buf = buf.slice(idx + 2);
-        if (!evt) continue;
-        if (evt.event === chunkEvent) {
-          const content = getPath(evt.data, cfg.response.chunkContentPath || 'content');
-          if (content !== undefined && content !== null) answer += String(content);
-          else if (typeof evt.data === 'string') answer += evt.data;
-        } else if (evt.event === toolCallEvent) toolCalls.push(evt.data);
-        else if (evt.event === toolResultEvent) toolResults.push(evt.data);
-        else if (evt.event === errorEvent) errors.push(evt.data);
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        processLine(buf.slice(0, idx).replace(/\r$/, ''));
+        buf = buf.slice(idx + 1);
       }
     }
+    if (buf) processLine(buf.replace(/\r$/, ''));
+    dispatch();
 
     return {
       output: answer,

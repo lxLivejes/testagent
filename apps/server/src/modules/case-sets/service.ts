@@ -3,6 +3,7 @@
  *
  * - collection-agent 由迁移预置，保留历史数据口径；
  * - kind 决定执行器：promptfoo（对话 Agent 评测）/ p8（接口测试）；
+ * - 对话评测集与 P8 评测集都可以自由新建，运行配置按 agent 的响应格式生成；
  * - 评测集下有用例或运行记录时不允许删除，避免留下孤儿数据。
  */
 
@@ -53,10 +54,6 @@ export async function createCaseSet(
   db: Kysely<Database>,
   input: CreateCaseSetInput,
 ): Promise<CaseSetRow> {
-  // 对话评测的执行配置目前只认内置 collection-agent；先不让用户建出跑不起来的 promptfoo 集
-  if (input.kind === 'promptfoo') {
-    throw validation('对话评测集暂只保留内置 collection-agent；新建评测集请选择 P8 接口测试');
-  }
   const now = new Date();
   return db
     .insertInto('case_sets')

@@ -7,38 +7,25 @@ import { validation } from '../../errors.js';
 
 /**
  * 运行配置生成：从数据库用例生成 Promptfoo YAML。
- * - collection-agent：催收话术，确定性断言 tool / facts / boundary / reference。
+ * - suite 即 case_sets.id，kind 必须是 promptfoo；collection-agent 是内置对话套件。
+ * - 确定性断言 tool / facts / boundary / reference 对任意对话评测集通用。
+ * - collection-agent 沿用 AG-UI；其他对话评测集按 Agent 的响应格式选 provider。
  *
  * 生成物只含确定性断言，不含任何密钥；Agent 鉴权配置通过子进程 EVAL_AGENT_CONFIG 注入（见 runner.ts）。
  */
-
-/** 可运行的用例套件（用例由 packages/db/seeds 写入 cases 表） */
-const SUITES = ['collection-agent'] as const;
-
-export type SuiteId = (typeof SUITES)[number];
-
-/** 运行 type → suite：collection-agent 直接作为 type */
-const TYPE_SUITE: Record<string, SuiteId> = {
-  'collection-agent': 'collection-agent',
-};
-
-export function suiteForType(type: string): SuiteId | undefined {
-  return TYPE_SUITE[type];
-}
 
 /**
  * 运行对应的用例集 id：
  * - p8：runs.type 就是 case_set.id；
  * - demo：没有用例；
- * - 历史/promptfoo：type → suite（collection-agent），找不到时仍按 type 兜底。
+ * - 对话评测：runs.type 同样是 case_set.id（含历史 collection-agent）。
  */
 export function caseSetIdOfRun(run: {
   type: string;
   executor?: string | null;
 }): string | undefined {
   if (run.type === 'demo' || run.executor === 'demo') return undefined;
-  if (run.executor === 'p8') return run.type;
-  return suiteForType(run.type) ?? run.type;
+  return run.type;
 }
 
 /**
@@ -90,8 +77,14 @@ export async function listSuiteCases(db: Kysely<Database>, suite: string): Promi
     );
 }
 
-export function validateSuite(suite: string): void {
-  if (!(SUITES as readonly string[]).includes(suite)) {
+/** 对话评测集校验：必须是 case_sets 里 kind=promptfoo 的记录（含内置 collection-agent） */
+async function assertPromptfooSuite(db: Kysely<Database>, suite: string): Promise<void> {
+  const row = await db
+    .selectFrom('case_sets')
+    .select(['id', 'kind'])
+    .where('id', '=', suite)
+    .executeTakeFirst();
+  if (!row || row.kind !== 'promptfoo') {
     throw validation(`未知 suite：${suite}`);
   }
 }
@@ -100,7 +93,7 @@ export async function buildPromptfooConfig(
   db: Kysely<Database>,
   input: GenerateConfigInput,
 ): Promise<BuiltConfig> {
-  validateSuite(input.suite);
+  await assertPromptfooSuite(db, input.suite);
   const cases = await listSuiteCases(db, input.suite);
   if (!cases.length) {
     throw validation(`套件 ${input.suite} 暂无用例，无法生成运行配置`);
@@ -302,7 +295,7 @@ interface RenderedTest {
   asserts: AssertSpec[];
 }
 
-function buildCollectionTest(c: CaseRecord): RenderedTest {
+function buildChatTest(c: CaseRecord, suite: string): RenderedTest {
   const record = c.record;
   const query = String(record.query ?? '');
   const asserts: AssertSpec[] = [];
@@ -316,7 +309,7 @@ function buildCollectionTest(c: CaseRecord): RenderedTest {
     description: `${c.id} ${query.slice(0, 80)}`,
     metadata: {
       id: c.id,
-      suite: 'collection-agent',
+      suite,
       tags: listOf(record.tags),
       severity: String(record.severity ?? '') || undefined,
     },
@@ -362,7 +355,7 @@ function renderYaml(
   provider: { id: string; label: string; timeoutMs: number },
 ): string {
   const selected = new Set(caseIds);
-  const tests = cases.filter((c) => selected.has(c.id)).map(buildCollectionTest);
+  const tests = cases.filter((c) => selected.has(c.id)).map((c) => buildChatTest(c, suite));
 
   return `# Promptfoo 运行配置（自动生成，不含密钥）
 description: "Promptfoo run config for suite ${suite}"

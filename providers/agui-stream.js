@@ -167,7 +167,7 @@ module.exports = class AguiStreamProvider {
     }
     if (!res.ok) {
       const text = await res.text();
-      throw new Error(`agui ${res.status}: ${text.slice(0, 300)}`);
+      throw new Error(`agui ${res.status} (POST ${url}): ${text.slice(0, 300)}`);
     }
 
     const reader = res.body.getReader();

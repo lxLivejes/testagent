@@ -9,7 +9,7 @@ import type { RunAnalysisSnapshot } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
-import { buildPromptfooConfig, storeRunConfig, suiteForType } from './modules/runs/config.js';
+import { buildPromptfooConfig, storeRunConfig } from './modules/runs/config.js';
 import { analyzePromptfooResult } from './modules/runs/analysis.js';
 import { executeP8Run } from './modules/runs/p8-executor.js';
 import {
@@ -88,9 +88,8 @@ class Runner {
       } else if (executor === 'p8') {
         await this.runP8(id, run, writer);
       } else {
-        const suite = suiteForType(run.type);
-        if (!suite) throw new Error(`未知评测类型：${run.type}`);
-        await this.runPromptfoo(id, run, suite, writer);
+        // 对话评测的 runs.type 就是 case_set.id；具体 kind 校验在配置生成阶段完成
+        await this.runPromptfoo(id, run, run.type, writer);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

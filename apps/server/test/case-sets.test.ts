@@ -20,6 +20,18 @@ function baseStore(): RunFakeStore {
         updated_at: new Date(),
       },
       {
+        id: 'agent-sse',
+        name: 'SSE 对话 Agent',
+        config: {
+          kind: 'chat',
+          baseUrl: 'http://127.0.0.1:1',
+          auth: { type: 'none' },
+          response: { format: 'sse' },
+        },
+        created_at: new Date(),
+        updated_at: new Date(),
+      },
+      {
         id: 'agent-p8',
         name: 'P8 Agent',
         config: {
@@ -84,14 +96,31 @@ describe('评测集与 P8 运行创建', () => {
     expect(meta.json().data.suites).toContain(set.id);
   });
 
-  it('暂不允许新建 promptfoo 评测集', async () => {
-    const res = await app.inject({
+  it('可新建对话评测集，并用 SSE 对话 Agent 发起运行', async () => {
+    const created = await app.inject({
       method: 'POST',
       url: '/api/case-sets',
-      payload: { name: '重复对话集', kind: 'promptfoo' },
+      payload: { name: '知识问答回归', kind: 'promptfoo' },
     });
-    expect(res.statusCode).toBe(400);
-    expect(res.json().message).toContain('内置 collection-agent');
+    expect(created.statusCode).toBe(201);
+    const set = created.json().data as { id: string; kind: string };
+    expect(set.kind).toBe('promptfoo');
+
+    store.cases.push({
+      suite: set.id,
+      id: 'chat-1',
+      sort_order: 0,
+      record: { id: 'chat-1', query: '你好' },
+      updated_at: null,
+    });
+
+    const run = await app.inject({
+      method: 'POST',
+      url: '/api/runs',
+      payload: { type: set.id, agentId: 'agent-sse', caseIds: ['chat-1'], repeat: 1 },
+    });
+    expect(run.statusCode).toBe(201);
+    expect(run.json().data).toMatchObject({ type: set.id, executor: 'promptfoo' });
   });
 
   it('P8 评测集发起运行：Agent 必须是 p8，executor/operator 落库', async () => {

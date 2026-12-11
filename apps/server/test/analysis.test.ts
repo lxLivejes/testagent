@@ -89,6 +89,21 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.summary.citationAccuracy).toBe(1);
   });
 
+  it('新对话评测集沿用默认质量权重，并按 tool 计算引用准确率', () => {
+    const result = wrap([
+      makeRow({
+        id: 'chat-1',
+        metrics: { tool: 1, facts: 0.5, boundary: 1, reference: 0.9 },
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'chat-set-1');
+
+    expect(analysis.quality.weights).toEqual({ facts: 25, reference: 25, boundary: 10, tool: 5 });
+    expect(analysis.summary.score).toBe(76.9);
+    expect(analysis.summary.citationAccuracy).toBe(1);
+  });
+
   it('repeat 运行按轮次聚合质量分，供趋势图一轮一点', () => {
     const result = wrap([
       makeRow({ id: 'col-1', metrics: { facts: 1 } }),
@@ -227,11 +242,12 @@ describe('Promptfoo 结果评分分析', () => {
     expect(caseItem.metrics.facts).toBe(0.5);
   });
 
-  it('未知 suite 不做维度加权', () => {
+  it('未在权重表中配置的 suite 使用默认对话权重', () => {
     const result = wrap([makeRow({ id: 'x-1', metrics: { tool: 1 } })]);
     const analysis = analyzePromptfooResult(result, 'legacy');
-    expect(analysis.summary.score).toBeNull();
-    expect(analysis.cases[0]?.score).toBeNull();
+    // tool 权重 5，单维度归一化后为满分
+    expect(analysis.summary.score).toBe(100);
+    expect(analysis.cases[0]?.score).toBe(100);
   });
 
   it('与基线对比：回归 / 新增 / 缺失 / 质量分差', () => {

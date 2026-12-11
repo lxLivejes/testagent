@@ -33,9 +33,19 @@ function makeStore(extraCases: RunFakeStore['cases'] = []) {
         sort_order: 0,
         updated_at: null,
       }));
+  // 用例所属 suite 都是 case_sets id；配置生成会校验 kind=promptfoo
+  const caseSets = [...new Set(cases.map((c) => c.suite))].map((id) => ({
+    id,
+    name: id,
+    kind: 'promptfoo',
+    description: '',
+    created_at: new Date('2026-01-01T00:00:00Z'),
+    updated_at: new Date('2026-01-01T00:00:00Z'),
+  }));
   const store: RunFakeStore = {
     runs: [],
     agents: [agentRow],
+    caseSets,
     cases,
     runConfigIds: [],
     writes: [],
@@ -48,17 +58,20 @@ function makeRunRow(
   id: string,
   status = 'queued',
   agentId = 'agent-1',
+  type = 'collection-agent',
+  caseIds = ['col-1'],
 ): RunFakeStore['runs'][number] {
   return {
     id,
     seq: 1,
-    type: 'collection-agent',
+    type,
+    executor: type === 'collection-agent' ? null : 'promptfoo',
     status,
     note: '测试运行',
     agent_id: agentId,
     repeat: 1,
     exit_code: null,
-    case_ids: ['col-1'],
+    case_ids: caseIds,
     engine: null,
     summary: null,
     error: null,
@@ -147,6 +160,30 @@ describe('Promptfoo Runner', () => {
     await waitFor(() => store.writes.some((w) => /run_logs/.test(w.sql)));
     const logWrite = store.writes.find((w) => /run_logs/.test(w.sql));
     expect(logWrite).toBeDefined();
+  });
+
+  it('自定义对话评测集：以 runs.type 作为 suite 执行并落库分析摘要', async () => {
+    const { db, store } = makeStore([
+      {
+        suite: 'chat-set',
+        id: 'chat-1',
+        sort_order: 0,
+        updated_at: null,
+        record: { id: 'chat-1', query: '你好' },
+      },
+    ]);
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-custom', 'queued', 'agent-1', 'chat-set', ['chat-1']));
+    runner.submit('run-custom');
+    expect(await waitForStatus(db, 'run-custom')).toBe('succeeded');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-custom')
+      .executeTakeFirst();
+    expect(finished?.analysis).toMatchObject({ suite: 'chat-set' });
+    expect(store.runConfigIds).toContain('run-custom');
   });
 
   it('按轮次落库逐轮分数，供趋势图一轮一点', async () => {
@@ -437,6 +474,34 @@ describe('运行配置生成', () => {
     ).rejects.toThrow('未知 suite');
   });
 
+  it('自定义对话评测集：按 case_sets 校验 suite，SSE Agent 走 chat-stream provider', async () => {
+    const { db } = makeStore([
+      {
+        suite: 'chat-set',
+        id: 'chat-1',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          id: 'chat-1',
+          query: '介绍一下还款方式',
+          forbidden: ['密码'],
+          expected_script: '请通过官方渠道还款。',
+        },
+      },
+    ]);
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'sse' as const, timeoutMs: 1000 },
+      auth: { type: 'none' as const },
+    };
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, { suite: 'chat-set', agentConfig });
+
+    expect(built.providerId).toContain('chat-stream.js');
+    expect(built.text).toContain('suite: "chat-set"');
+    expect(built.text).toContain('metric: boundary');
+  });
+
   it('从催收用例生成 collection-agent 配置：AG-UI provider + 全部确定性/评分断言', async () => {
     const collectionCases: RunFakeStore['cases'] = [
       {
@@ -482,8 +547,6 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('metric: boundary');
     expect(built.text).toContain('metric: reference');
     expect(built.text).toContain('suite: "collection-agent"');
-    expect(m.suiteForType('collection-agent')).toBe('collection-agent');
-    expect(m.suiteForType('promptfoo')).toBeUndefined();
   });
 
   it('话术必须包含、预期行为与拒答关键词写入 boundary 断言，旧禁止包含字段兼容', async () => {

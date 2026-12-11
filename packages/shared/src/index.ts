@@ -16,6 +16,24 @@ export const AgentResponseSchema = z.object({
   answerField: z.string().optional(),
 });
 
+/**
+ * 对话请求体组装（SSE / JSON）：
+ * - mode 显式保存空串时表示不发送该字段，避免部分接口按 mode 改变回答风格；
+ * - conversationId=true 时每次请求生成新的 UUID。
+ */
+export const AgentRequestSchema = z
+  .object({
+    messageField: z.string().optional(),
+    mode: z.string().optional(),
+    modeField: z.string().optional(),
+    teamId: z.string().optional(),
+    teamIdField: z.string().optional(),
+    conversationId: z.boolean().optional(),
+    conversationIdField: z.string().optional(),
+    extraBody: z.record(z.unknown()).optional(),
+  })
+  .optional();
+
 export const AgentKindSchema = z.enum(['chat', 'llm', 'p8']);
 export type AgentKind = z.infer<typeof AgentKindSchema>;
 
@@ -55,6 +73,7 @@ export const AgentConfigSchema = z
     retrievalPath: z.string().default('/api/ext-kb/search'),
     auth: AgentAuthSchema.default({}),
     response: AgentResponseSchema.default({}),
+    request: AgentRequestSchema,
     extraBody: z.record(z.unknown()).optional(),
     extraHeaders: z.record(z.string()).optional(),
     /** kind=p8 时生效；其它类型忽略 */

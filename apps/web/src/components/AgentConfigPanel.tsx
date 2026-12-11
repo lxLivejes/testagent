@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Select,
   Space,
+  Switch,
   Table,
   Typography,
   type TableProps,
@@ -29,6 +30,10 @@ interface AgentFormValues {
   password?: string;
   token?: string;
   format: 'sse' | 'json' | 'agui';
+  /** 请求体 mode 字段；留空表示不发送（部分接口会按 mode 改变回答风格） */
+  mode?: string;
+  /** 每次请求生成新的 conversationId */
+  conversationId?: boolean;
   /** kind=p8：PI 执行环境编码 */
   envCode?: string;
   /** kind=p8：话术环境编码；留空回退到 envCode */
@@ -68,6 +73,11 @@ function toPayload(values: AgentFormValues): AgentInput {
         token: values.token || undefined,
       },
       response: { format: values.format },
+      request: {
+        // 空串显式覆盖 provider 内置默认的 api，表示不发送 mode
+        mode: (values.mode ?? '').trim(),
+        ...(values.conversationId ? { conversationId: true } : {}),
+      },
     },
   };
 }
@@ -116,6 +126,9 @@ export default function AgentConfigPanel() {
         password: '',
         token: '',
         format: editing.config.response.format,
+        // 旧配置没有 request，按 provider 默认值 api 回显，避免保存时意外改成不发送
+        mode: editing.config.request?.mode ?? 'api',
+        conversationId: Boolean(editing.config.request?.conversationId),
         envCode: editing.config.p8?.envCode,
         scriptEnvCode: editing.config.p8?.scriptEnvCode,
       });
@@ -127,6 +140,9 @@ export default function AgentConfigPanel() {
         format: 'sse',
         chatPath: '/api/chat/stream',
         retrievalPath: '/api/ext-kb/search',
+        // 新 Agent 默认不发送 mode；需要旧接口契约时再填 api
+        mode: '',
+        conversationId: false,
       });
     }
   }, [open, editing, form]);
@@ -342,6 +358,21 @@ export default function AgentConfigPanel() {
               </Form.Item>
               <Form.Item name="retrievalPath" label="检索路径">
                 <Input placeholder="/api/ext-kb/search" />
+              </Form.Item>
+              <Form.Item
+                name="mode"
+                label="mode 字段"
+                extra="留空则不发送 mode；部分接口会按 mode 改变回答风格（如精简能力介绍）"
+              >
+                <Input placeholder="例如 api；留空不发送" />
+              </Form.Item>
+              <Form.Item
+                name="conversationId"
+                label="每次请求生成 conversationId"
+                valuePropName="checked"
+                extra="开启后每个用例使用新的 UUID，避免共享会话上下文"
+              >
+                <Switch />
               </Form.Item>
               <Form.Item name="authType" label="鉴权方式">
                 <Select
