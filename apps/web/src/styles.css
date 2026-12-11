@@ -48,6 +48,39 @@ a {
   padding-inline: 8px;
 }
 
+/* 侧栏顶部工具行：高 48px，与原先菜单的顶部留白一致 */
+.app-sider-top {
+  display: flex;
+  align-items: center;
+  height: 48px;
+}
+
+/* 展开态按钮占满一行，图标左缘与「评测集」图标对齐（menu 项 margin 4 + padding 8） */
+.app-sider-top .app-collapse-btn.ant-btn {
+  justify-content: flex-start;
+  width: calc(100% - 8px);
+  margin-inline: 4px;
+  padding-inline: 8px;
+}
+
+/* 收起后按钮居中 */
+.ant-layout-sider-collapsed .app-sider-top {
+  justify-content: center;
+}
+
+.ant-layout-sider-collapsed .app-sider-top .app-collapse-btn.ant-btn {
+  justify-content: center;
+  width: 32px;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+
+/* collapsedWidth 56 小于 AntD 折叠菜单默认宽度 80；不收紧的话菜单图标按 80 居中，
+   会被 56 的侧栏裁到偏右，与上方按钮不在同一列 */
+.ant-layout-sider-collapsed .app-menu.ant-menu-inline-collapsed {
+  width: 100%;
+}
+
 .app-header {
   display: flex;
   align-items: center;

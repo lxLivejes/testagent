@@ -921,6 +921,12 @@ export default function CasesPage() {
           </Row>
           {editorKind === 'p8' ? (
             <>
+              <Form.Item name="coveragePoint" label="覆盖点">
+                <Input placeholder="可选，用 / 分层" />
+              </Form.Item>
+              <Form.Item name="tags" label="标签">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+              </Form.Item>
               <Row gutter={16}>
                 <Col span={12}>
                   <Form.Item
@@ -937,32 +943,6 @@ export default function CasesPage() {
                   </Form.Item>
                 </Col>
               </Row>
-              <Form.Item name="coveragePoint" label="覆盖点">
-                <Input placeholder="可选，用 / 分层" />
-              </Form.Item>
-              <Form.Item name="tags" label="标签">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
-              <Form.Item
-                label="交易配置"
-                extra="报文 / 变量 / 埋数 SQL / 检查点在「配置管理 → 交易配置」统一维护，P8 运行时自动关联。"
-              >
-                <div className="p8-data-summary">
-                  {p8DealConfig ? (
-                    <Typography.Text type="secondary">
-                      {`交易码 ${p8DealConfig.txCode} · 变量 ${
-                        Object.keys(p8DealConfig.vars).length
-                      } 项 · 埋数 SQL ${p8DealConfig.sqls.length} 条 · 检查点 ${
-                        p8DealConfig.assertions.length
-                      } 个`}
-                    </Typography.Text>
-                  ) : (
-                    <Typography.Text type="danger">
-                      交易配置未配置，P8 运行会失败；请先到「配置管理 → 交易配置」保存。
-                    </Typography.Text>
-                  )}
-                </div>
-              </Form.Item>
               <Form.Item
                 label="测试数据配置"
                 extra="一行一个参数；交易配置变量值 / 埋数 SQL 里的 ${参数名} 会使用这里的值，客户编号自动作为 ${custId}。"

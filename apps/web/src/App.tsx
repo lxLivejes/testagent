@@ -2,9 +2,12 @@ import {
   ExperimentOutlined,
   FlagOutlined,
   HistoryOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { Layout, Menu, Typography } from 'antd';
+import { Button, Layout, Menu, Typography } from 'antd';
+import { useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import BaselinesPage from './pages/BaselinesPage';
 import CasesPage from './pages/CasesPage';
@@ -24,17 +27,36 @@ const navItems = [
 export default function App() {
   const location = useLocation();
   const navigate = useNavigate();
+  const [collapsed, setCollapsed] = useState(false);
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
-      <Sider theme="light" width={150} style={{ borderRight: '1px solid #f0f0f0' }}>
+      <Sider
+        theme="light"
+        width={150}
+        collapsedWidth={56}
+        collapsible
+        collapsed={collapsed}
+        trigger={null}
+        style={{ borderRight: '1px solid #f0f0f0' }}
+      >
+        <div className="app-sider-top">
+          <Button
+            type="text"
+            className="app-collapse-btn"
+            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+            aria-label={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            title={collapsed ? '展开侧边栏' : '收起侧边栏'}
+            onClick={() => setCollapsed((value) => !value)}
+          />
+        </div>
         <Menu
           className="app-menu"
           mode="inline"
           selectedKeys={[location.pathname]}
           items={navItems}
           onClick={({ key }) => navigate(key)}
-          style={{ borderInlineEnd: 'none', paddingTop: 16 }}
+          style={{ borderInlineEnd: 'none' }}
         />
       </Sider>
       <Layout>
