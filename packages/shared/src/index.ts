@@ -389,8 +389,6 @@ export const CreateRunInputSchema = z.object({
   agentId: z.string().optional(),
   caseIds: z.array(z.string()).max(50).optional(),
   repeat: z.number().int().min(1).max(5).default(1),
-  /** P8：PI 用户名，决定报告归属与执行环境的团队作用域；留空由服务端默认值兜底 */
-  operator: z.string().trim().max(64).optional(),
 });
 
 export type CreateRunInput = z.input<typeof CreateRunInputSchema>;

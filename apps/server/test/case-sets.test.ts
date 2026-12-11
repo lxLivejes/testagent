@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app';
+import { env } from '../src/env';
 import { makeFakeRunDb, type RunFakeStore } from './fixtures/fake-run-db.js';
 
 function baseStore(): RunFakeStore {
@@ -117,7 +118,6 @@ describe('评测集与 P8 运行创建', () => {
       payload: {
         type: 'p8-set',
         agentId: 'agent-p8',
-        operator: 'zhangsan',
         caseIds: ['p8-1'],
         repeat: 1,
       },
@@ -126,7 +126,8 @@ describe('评测集与 P8 运行创建', () => {
     expect(created.json().data).toMatchObject({
       type: 'p8-set',
       executor: 'p8',
-      operator: 'zhangsan',
+      // 前端不再传 operator，统一取 PI 服务账号；未配置时为 null
+      operator: env.PI_API_USERNAME ?? null,
     });
   });
 

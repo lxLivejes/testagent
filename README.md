@@ -85,7 +85,8 @@ P8 Agent 的环境列表来自 TestAgent-PI；执行走 PI 的 `POST /api/p8-exe
 
 ```bash
 PI_API_BASE_URL=http://172.24.16.1:8000
-# 专用服务账号：需加入要展示/执行的团队。不要用人账号，PI 同渠道再登录会踢掉网页会话
+# 专用服务账号：需加入要展示/执行的团队，并作为 P8 运行的操作人（报告归属与团队作用域）
+# 不要用人账号，PI 同渠道再登录会踢掉网页会话
 PI_API_USERNAME=
 PI_API_PASSWORD=
 # 可选：静态 token 优先于账号密码；仍受 PI 会话有效性约束
@@ -104,7 +105,7 @@ PI_ENV_CACHE_TTL_MS=60000
 3. 在「评测集」新建 P8 评测集，录入 P8 用例（客户编号、测试数据、期望话术）。测试数据一行一个参数，例如 `parm_a = 123`；交易配置的变量值 / 埋数 SQL 里用 `${parm_a}` 或 `{{parm_a}}` 引用，客户编号自动作为 `${custId}`。
 4. 在「配置管理 → 话术查询」保存 SQL，例如
    `select script_content from t_collection_call where cust_id = ${custId}`。仅支持 `select 单列 from 单表 where ... = ${custId}`，可追加 `and 列 = 值`；不支持 `order by / limit / join / 注释 / 分号`。
-5. 发起运行时可填「PI 操作人」（报告归属与团队作用域；留空用服务端默认执行人）。
+5. 发起运行时不再填写「PI 操作人」：P8 运行自动使用服务端 `PI_API_USERNAME`（专用服务账号）作为报告归属与团队作用域执行人；未配置时由 PI 端默认。
 
 运行时先用用例的测试数据代入交易配置的变量值 / 埋数 SQL，再交由 PI 渲染报文模板；每条用例调用一次 PI 批量接口（用 Agent 的**执行环境**）。请求发出后每 10 秒查一次话术 SQL（用 Agent 的**话术环境**，未配置则回退执行环境），最多 10 分钟。
 取不到话术（超时或连续 3 次查询失败）该用例记 `ERROR`；交易配置引用的参数缺少测试数据时，该用例记 `ERROR`，其余用例继续执行。PI 未写检查点的用例记 `SKIP`（未判定），
@@ -161,7 +162,7 @@ POST   /api/case-sets            { name, kind: p8, description? }
 PUT    /api/case-sets/:id        { name?, description? }
 DELETE /api/case-sets/:id        集合下有用例/运行时拒绝删除
 GET    /api/runs?page=&pageSize=&type=&status=
-POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds?, operator? }
+POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds? }
         type 是评测集 id；collection-agent 需 AG-UI Agent，P8 评测集需 P8 Agent
 GET    /api/runs/:id
 POST   /api/runs/:id/cancel

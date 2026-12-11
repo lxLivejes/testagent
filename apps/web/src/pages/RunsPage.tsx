@@ -174,8 +174,6 @@ interface CreateValues {
   note?: string;
   agentId?: string;
   repeat: number;
-  /** P8：PI 操作人 */
-  operator?: string;
 }
 
 function formatPassRate(value: number | null | undefined): string {
@@ -387,7 +385,6 @@ export default function RunsPage() {
         note: values.note ?? '',
         repeat: values.repeat,
         agentId: values.agentId,
-        ...(values.operator?.trim() ? { operator: values.operator.trim() } : {}),
       }),
     onSuccess: () => {
       message.success('已加入评测队列');
@@ -810,7 +807,6 @@ export default function RunsPage() {
               options={typeOptions}
               onChange={() => {
                 form.setFieldValue('agentId', undefined);
-                form.setFieldValue('operator', undefined);
               }}
             />
           </Form.Item>
@@ -827,15 +823,6 @@ export default function RunsPage() {
               }
             />
           </Form.Item>
-          {isP8 ? (
-            <Form.Item
-              name="operator"
-              label="PI 操作人"
-              tooltip="PI 平台用户名，用于报告归属与执行环境的团队作用域；留空使用服务端默认执行人"
-            >
-              <Input placeholder="例如 zhangsan；留空使用默认执行人" />
-            </Form.Item>
-          ) : null}
           <Form.Item name="note" label="备注">
             <Input placeholder="可选" />
           </Form.Item>

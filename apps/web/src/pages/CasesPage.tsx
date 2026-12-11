@@ -69,7 +69,6 @@ interface RunFormValues {
   agentId: string;
   repeat: number;
   note?: string;
-  operator?: string;
 }
 
 interface CaseSetFormValues {
@@ -491,9 +490,6 @@ export default function CasesPage() {
         caseIds: [runCase.id],
         repeat: values.repeat,
         note: values.note ?? '',
-        ...(runKind === 'p8' && values.operator?.trim()
-          ? { operator: values.operator.trim() }
-          : {}),
       });
     },
     onSuccess: () => {
@@ -861,15 +857,6 @@ export default function CasesPage() {
               placeholder={runKind === 'p8' ? '选择 P8 Agent' : '选择 AG-UI 响应格式的 Agent'}
             />
           </Form.Item>
-          {runKind === 'p8' ? (
-            <Form.Item
-              name="operator"
-              label="PI 操作人"
-              tooltip="PI 平台用户名，用于报告归属与执行环境的团队作用域；留空使用服务端默认执行人"
-            >
-              <Input placeholder="例如 zhangsan；留空使用默认执行人" />
-            </Form.Item>
-          ) : null}
           <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
             <InputNumber min={1} max={5} style={{ width: '100%' }} />
           </Form.Item>

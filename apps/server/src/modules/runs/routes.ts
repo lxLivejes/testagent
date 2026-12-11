@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { CreateRunInputSchema, SetRunVerdictInputSchema } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { PaginationQuerySchema } from '../../common/pagination.js';
+import { env } from '../../env.js';
 import { validation } from '../../errors.js';
 import { ok } from '../../http.js';
 import { runner } from '../../runner.js';
@@ -80,7 +81,8 @@ export function registerRunRoutes(app: FastifyInstance): void {
       agentId: input.agentId,
       caseIds: input.caseIds,
       repeat: input.repeat,
-      operator: input.operator,
+      // P8 的报告归属与团队作用域固定用服务账号，不再由前端传入
+      operator: setKind === 'p8' ? env.PI_API_USERNAME : undefined,
     };
     const row = await createRun(app.db, randomUUID(), runInput);
     if (setKind === 'promptfoo' && agentConfig) {
