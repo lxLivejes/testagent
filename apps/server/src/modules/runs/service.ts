@@ -1,4 +1,4 @@
-import type { Kysely, Selectable } from 'kysely';
+import { sql, type Kysely, type Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
 import type {
   BaselineSummary,
@@ -20,6 +20,10 @@ export type RunRow = Selectable<Database['runs']>;
 export interface RunListQuery extends PaginationQuery {
   type?: string;
   status?: string;
+  /** 运行编号（runs.seq），页面展示为 RUN0000001 */
+  seq?: number;
+  /** 逗号分隔的标签；命中任一标签即返回该运行涉及的用例 */
+  tags?: string;
 }
 
 export interface RunCreateInput {
@@ -161,6 +165,25 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
   let base = db.selectFrom('runs');
   if (query.type) base = base.where('type', '=', query.type);
   if (query.status) base = base.where('status', '=', query.status);
+  if (query.seq) base = base.where('seq', '=', query.seq);
+
+  // 运行不存标签快照：按「本次涉及用例中任意一个带所选标签」过滤，与列表展示同源。
+  // 子查询走 idx_cases_record_tags 的 GIN 索引；case_ids 为空的历史/整批运行不会命中。
+  const wantedTags = (query.tags ?? '')
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter(Boolean);
+  if (wantedTags.length) {
+    base = base.where(
+      sql<boolean>`exists (
+        select 1
+        from cases c
+        where c.suite = ${sql.ref('runs.type')}
+          and c.id in (select jsonb_array_elements_text(${sql.ref('runs.case_ids')}))
+          and ${sql.ref('c.record')}->'tags' ?| ${wantedTags}::text[]
+      )`,
+    );
+  }
 
   const [countRow, rows] = await Promise.all([
     base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),

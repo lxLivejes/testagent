@@ -72,12 +72,23 @@ export const api = {
     return request<TrendCasesResponse>(`/api/trends/cases?${query.toString()}`);
   },
 
-  runs: (params: { page?: number; pageSize?: number; type?: string; status?: string } = {}) => {
+  runs: (
+    params: {
+      page?: number;
+      pageSize?: number;
+      type?: string;
+      status?: string;
+      seq?: number;
+      tags?: string;
+    } = {},
+  ) => {
     const query = new URLSearchParams();
     if (params.page) query.set('page', String(params.page));
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
     if (params.type) query.set('type', params.type);
     if (params.status) query.set('status', params.status);
+    if (params.seq) query.set('seq', String(params.seq));
+    if (params.tags) query.set('tags', params.tags);
     return request<Paginated<Run>>(`/api/runs?${query.toString()}`);
   },
   run: (id: string) => request<Run>(`/api/runs/${encodeURIComponent(id)}`),

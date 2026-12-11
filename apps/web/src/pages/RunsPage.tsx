@@ -51,6 +51,14 @@ function statusColor(status: string): string {
   return statusMeta[status]?.color ?? 'default';
 }
 
+/** 编号输入归一化：接受 RUN0000001 / run1 / 1，返回正整数序号；非法返回 undefined */
+function parseRunSeq(input: string): number | undefined {
+  const match = input.trim().match(/^(?:run)?0*([1-9]\d*)$/i);
+  if (!match) return undefined;
+  const seq = Number(match[1]);
+  return Number.isSafeInteger(seq) ? seq : undefined;
+}
+
 const diffStatusColor: Record<BaselineDiffStatus, string> = {
   regressed: 'error',
   fixed: 'success',
@@ -339,6 +347,11 @@ export default function RunsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [status, setStatus] = useState<string | undefined>();
+  // 编号是文本输入：区分输入中与已生效，只有回车/点搜索才请求
+  const [seqInput, setSeqInput] = useState('');
+  const [seqFilter, setSeqFilter] = useState<number | undefined>();
+  const [typeFilter, setTypeFilter] = useState<string | undefined>();
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
@@ -346,10 +359,19 @@ export default function RunsPage() {
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
+  const tagOptions = useQuery({ queryKey: ['case-tags'], queryFn: () => api.caseTags() });
   const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
-    queryKey: ['runs', page, pageSize, status],
-    queryFn: () => api.runs({ page, pageSize, status }),
+    queryKey: ['runs', page, pageSize, status, typeFilter, seqFilter, tagFilter],
+    queryFn: () =>
+      api.runs({
+        page,
+        pageSize,
+        status,
+        type: typeFilter,
+        seq: seqFilter,
+        tags: tagFilter.length ? tagFilter.join(',') : undefined,
+      }),
     refetchInterval: 5000,
   });
   const detail = useQuery({
@@ -733,7 +755,54 @@ export default function RunsPage() {
         <Typography.Title level={4} style={{ margin: 0 }}>
           执行记录
         </Typography.Title>
-        <Space>
+        <Space wrap>
+          <Input.Search
+            allowClear
+            placeholder="编号，如 RUN0000001"
+            style={{ width: 200 }}
+            value={seqInput}
+            onChange={(event) => {
+              const value = event.target.value;
+              setSeqInput(value);
+              // 清空输入立即撤销条件，不必再点搜索
+              if (!value && seqFilter !== undefined) {
+                setSeqFilter(undefined);
+                setPage(1);
+              }
+            }}
+            onSearch={(value) => {
+              if (value.trim() && parseRunSeq(value) === undefined) {
+                message.error('编号格式应为 RUN0000001 或数字');
+                return;
+              }
+              setSeqFilter(parseRunSeq(value));
+              setPage(1);
+            }}
+          />
+          <Select
+            allowClear
+            placeholder="按类型筛选"
+            style={{ width: 170 }}
+            value={typeFilter}
+            onChange={(value: string | undefined) => {
+              setTypeFilter(value);
+              setPage(1);
+            }}
+            options={typeOptions}
+          />
+          <Select
+            mode="multiple"
+            allowClear
+            maxTagCount="responsive"
+            placeholder="按标签筛选"
+            style={{ width: 200 }}
+            value={tagFilter}
+            onChange={(values: string[]) => {
+              setTagFilter(values);
+              setPage(1);
+            }}
+            options={(tagOptions.data ?? []).map((tag) => ({ value: tag, label: tag }))}
+          />
           <Select
             allowClear
             placeholder="按状态筛选"

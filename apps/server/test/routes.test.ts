@@ -183,6 +183,80 @@ describe('运行接口契约（fake db）', () => {
     expect(second.json().data.seq).toBe(before + 2);
   });
 
+  it('运行列表按编号、类型、标签筛选，非法编号返回 400', async () => {
+    store.cases.push(
+      {
+        suite: 'filter-suite',
+        id: 'filter-a',
+        sort_order: 10,
+        record: { query: 'q', tags: ['筛选A'] },
+        updated_at: null,
+      },
+      {
+        suite: 'filter-suite',
+        id: 'filter-b',
+        sort_order: 11,
+        record: { query: 'q', tags: ['筛选B'] },
+        updated_at: null,
+      },
+    );
+    const now = new Date();
+    const filterRun = (
+      id: string,
+      seq: number,
+      caseIds: string[],
+    ): import('./fixtures/fake-run-db.js').RunRowLike => ({
+      id,
+      seq,
+      type: 'filter-suite',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: caseIds,
+      engine: 'promptfoo',
+      executor: 'promptfoo',
+      operator: null,
+      summary: null,
+      error: null,
+      created_at: now,
+      updated_at: now,
+      started_at: null,
+      finished_at: null,
+    });
+    store.runs.push(
+      filterRun('run-filter-a', 9001, ['filter-a']),
+      filterRun('run-filter-b', 9002, ['filter-b']),
+    );
+
+    const bySeq = await app.inject({ method: 'GET', url: '/api/runs?seq=9002' });
+    expect(bySeq.statusCode).toBe(200);
+    expect(bySeq.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-b',
+    ]);
+
+    const byTypeAndSeq = await app.inject({
+      method: 'GET',
+      url: '/api/runs?type=filter-suite&seq=9001',
+    });
+    expect(byTypeAndSeq.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-a',
+    ]);
+
+    const byTag = await app.inject({
+      method: 'GET',
+      url: `/api/runs?tags=${encodeURIComponent('筛选A')}`,
+    });
+    expect(byTag.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-a',
+    ]);
+
+    const invalid = await app.inject({ method: 'GET', url: '/api/runs?seq=abc' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe('VALIDATION_ERROR');
+  });
+
   it('运行详情不存在返回 NOT_FOUND', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/runs/not-exist' });
     expect(res.statusCode).toBe(404);

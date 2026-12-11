@@ -161,7 +161,8 @@ GET    /api/case-sets            评测集列表
 POST   /api/case-sets            { name, kind: p8, description? }
 PUT    /api/case-sets/:id        { name?, description? }
 DELETE /api/case-sets/:id        集合下有用例/运行时拒绝删除
-GET    /api/runs?page=&pageSize=&type=&status=
+GET    /api/runs?page=&pageSize=&type=&status=&seq=&tags=
+        seq 为运行编号（RUN0000001 中的数字）；tags 逗号分隔，命中运行涉及用例的任一标签
 POST   /api/runs                 { type, note?, repeat?, agentId?, caseIds? }
         type 是评测集 id；collection-agent 需 AG-UI Agent，P8 评测集需 P8 Agent
 GET    /api/runs/:id

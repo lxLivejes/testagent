@@ -29,6 +29,13 @@ import { getAgent } from '../agents/service.js';
 const ListQuerySchema = PaginationQuerySchema.extend({
   type: z.string().min(1).optional(),
   status: z.string().min(1).optional(),
+  seq: z.coerce.number().int().positive().optional(),
+  tags: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .transform((value) => value || undefined),
 });
 
 const ParamsSchema = z.object({ id: z.string().min(1) });

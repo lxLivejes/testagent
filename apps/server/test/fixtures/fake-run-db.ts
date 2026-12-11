@@ -203,6 +203,24 @@ class RecordingRunDriver implements Driver {
       if (statusIdx >= 0) {
         rows = rows.filter((row) => row.status === String(compiled.parameters[statusIdx]));
       }
+      const seqIdx = paramIndex(compiled.sql, 'seq');
+      if (seqIdx >= 0) {
+        rows = rows.filter((row) => row.seq === Number(compiled.parameters[seqIdx]));
+      }
+      // 标签筛选：本次涉及用例中任意一个带所选标签，与 JSONB ?| 语义一致
+      if (compiled.sql.includes('?|')) {
+        const tagsIdx = compiled.parameters.findIndex((param) => Array.isArray(param));
+        const selected = tagsIdx >= 0 ? (compiled.parameters[tagsIdx] as string[]).map(String) : [];
+        rows = rows.filter((row) => {
+          const ids = row.case_ids ?? [];
+          return this.store.cases.some((item) => {
+            if (item.suite !== row.type || !ids.includes(item.id)) return false;
+            const record = (item.record ?? {}) as Record<string, unknown>;
+            const tags = Array.isArray(record.tags) ? record.tags.map(String) : [];
+            return tags.some((tag) => selected.includes(tag));
+          });
+        });
+      }
       if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
       rows.sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
       return { rows };
