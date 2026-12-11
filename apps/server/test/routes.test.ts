@@ -257,6 +257,28 @@ describe('运行接口契约（fake db）', () => {
     expect(invalid.json().error).toBe('VALIDATION_ERROR');
   });
 
+  it('新建用例不传编号时自动生成 TC-000001 并递增', async () => {
+    const first = await app.inject({
+      method: 'POST',
+      url: '/api/cases',
+      payload: { suite: 'collection-agent', record: { query: '自动编号 1' } },
+    });
+    expect(first.statusCode).toBe(201);
+    expect(first.json().data.id).toBe('TC-000001');
+    expect(first.json().data.record.id).toBe('TC-000001');
+
+    const second = await app.inject({
+      method: 'POST',
+      url: '/api/cases',
+      payload: { suite: 'collection-agent', record: { query: '自动编号 2' } },
+    });
+    expect(second.statusCode).toBe(201);
+    expect(second.json().data.id).toBe('TC-000002');
+
+    // 清理：避免自动生成的用例带入 untagged 标签，影响后续标签字典断言
+    store.cases = store.cases.filter((row) => row.id !== 'TC-000001' && row.id !== 'TC-000002');
+  });
+
   it('运行详情不存在返回 NOT_FOUND', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/runs/not-exist' });
     expect(res.statusCode).toBe(404);

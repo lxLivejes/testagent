@@ -235,38 +235,62 @@ function normalizeFor(
   return kind === 'p8' ? normalizeP8CaseRecord(suite, record) : normalizeCaseRecord(suite, record);
 }
 
+/** 用例编号格式：TC-000001；全局自增，不回收 */
+function formatCaseId(value: number): string {
+  return `TC-${String(value).padStart(6, '0')}`;
+}
+
 export async function createCase(
   db: Kysely<Database>,
   input: CaseInput,
   kind?: string,
 ): Promise<CaseItem> {
-  const record = normalizeFor(kind, input.suite, input.record);
-  const id = String(record.id);
+  const providedId = String(input.record.id ?? '').trim();
 
-  if (await getCaseRow(db, input.suite, id)) {
-    throw conflict(`用例已存在：${input.suite}/${id}`);
-  }
+  return db.transaction().execute(async (trx) => {
+    // 未指定编号时自动分配：计数与用例插入同事务，失败一起回滚，不跳号也不重复
+    let id = providedId;
+    if (!id) {
+      const counter = await trx
+        .updateTable('run_counters')
+        .set((eb) => ({ value: eb('value', '+', 1) }))
+        .where('name', '=', 'case')
+        .returning('value')
+        .executeTakeFirstOrThrow();
+      id = formatCaseId(Number(counter.value));
+    }
 
-  const maxRow = await db
-    .selectFrom('cases')
-    .select((eb) => eb.fn.max('sort_order').as('max'))
-    .where('suite', '=', input.suite)
-    .executeTakeFirst();
-  const sortOrder = Number(maxRow?.max ?? -1) + 1;
+    const record = normalizeFor(kind, input.suite, { ...input.record, id });
 
-  const row = await db
-    .insertInto('cases')
-    .values({
-      suite: input.suite,
-      id,
-      sort_order: sortOrder,
-      record,
-      updated_at: new Date(),
-    })
-    .returningAll()
-    .executeTakeFirstOrThrow();
+    const existing = await trx
+      .selectFrom('cases')
+      .select('id')
+      .where('suite', '=', input.suite)
+      .where('id', '=', id)
+      .executeTakeFirst();
+    if (existing) throw conflict(`用例已存在：${input.suite}/${id}`);
 
-  return toCaseItem(row);
+    const maxRow = await trx
+      .selectFrom('cases')
+      .select((eb) => eb.fn.max('sort_order').as('max'))
+      .where('suite', '=', input.suite)
+      .executeTakeFirst();
+    const sortOrder = Number(maxRow?.max ?? -1) + 1;
+
+    const row = await trx
+      .insertInto('cases')
+      .values({
+        suite: input.suite,
+        id,
+        sort_order: sortOrder,
+        record,
+        updated_at: new Date(),
+      })
+      .returningAll()
+      .executeTakeFirstOrThrow();
+
+    return toCaseItem(row);
+  });
 }
 
 export async function updateCase(

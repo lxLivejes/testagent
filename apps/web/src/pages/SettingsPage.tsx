@@ -44,9 +44,10 @@ function JudgePromptPanel() {
   return (
     <>
       <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-        用于催收套件的 LLM judge（reference 维度）：输入 expected_script、actual 与 strategy，输出
-        score / passed / dimensions / reason。仅直连 OpenAI 兼容接口（JUDGE_API_BASE_URL /
-        JUDGE_API_KEY / JUDGE_MODEL）时生效；回退外部 judge 服务时由该服务自行管理提示词。
+        用于催收 Agent类型的 LLM judge（reference 维度）：输入 expected_script、actual 与
+        strategy，输出 score / passed / dimensions / reason。仅直连 OpenAI
+        兼容接口（JUDGE_API_BASE_URL / JUDGE_API_KEY / JUDGE_MODEL）时生效；回退外部 judge
+        服务时由该服务自行管理提示词。
       </Typography.Paragraph>
       <Form form={form} layout="vertical" onFinish={(values) => save.mutate(values)}>
         <Form.Item

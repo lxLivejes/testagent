@@ -216,7 +216,7 @@ function ExpectedFactsField() {
                 </Col>
               </Row>
             ))}
-            <Button type="primary" onClick={() => add({ items: '', remark: '' })}>
+            <Button type="primary" size="small" onClick={() => add({ items: '', remark: '' })}>
               新增事实
             </Button>
           </Space>
@@ -268,7 +268,6 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   }
 
   const record: Record<string, unknown> = { ...(advanced as Record<string, unknown> | undefined) };
-  record.id = values.id.trim();
   record.suite = values.suite;
   record.query = (values.query ?? '').trim();
   record.severity = values.severity;
@@ -397,7 +396,6 @@ function p8FormToRecord(values: CaseFormValues): Record<string, unknown> {
   }
 
   const record: Record<string, unknown> = {
-    id: values.id.trim(),
     custId,
     testData,
     severity: values.severity,
@@ -575,7 +573,7 @@ export default function CasesPage() {
 
   const createRun = useMutation({
     mutationFn: (values: RunFormValues) => {
-      if (!runCase || !selectedType) throw new Error('该用例所属套件暂不支持运行');
+      if (!runCase || !selectedType) throw new Error('该用例所属 Agent类型暂不支持运行');
       return api.createRun({
         type: selectedType.id,
         agentId: values.agentId,
@@ -606,8 +604,8 @@ export default function CasesPage() {
       }
       return api.createCase({ suite: input.suite, record: input.record });
     },
-    onSuccess: (item) => {
-      message.success(`已保存用例 ${item.id}`);
+    onSuccess: () => {
+      message.success('已保存用例');
       setEditor(null);
       caseForm.resetFields();
       void queryClient.invalidateQueries({ queryKey: ['cases'] });
@@ -618,8 +616,8 @@ export default function CasesPage() {
 
   const removeCase = useMutation({
     mutationFn: (row: CaseItem) => api.deleteCase(row.suite, row.id),
-    onSuccess: (_data, row) => {
-      message.success(`已删除用例 ${row.id}`);
+    onSuccess: () => {
+      message.success('已删除用例');
       void queryClient.invalidateQueries({ queryKey: ['cases'] });
       void queryClient.invalidateQueries({ queryKey: ['case-tags'] });
     },
@@ -647,7 +645,7 @@ export default function CasesPage() {
 
   const openRun = (row: CaseItem): void => {
     if (!typeBySuite.has(row.suite)) {
-      message.error(`套件 ${row.suite} 暂不支持运行`);
+      message.error(`Agent类型 ${row.suite} 暂不支持运行`);
       return;
     }
     runForm.resetFields();
@@ -697,20 +695,14 @@ export default function CasesPage() {
     setEditor({ mode: 'edit', row });
   };
 
-  /** 复制用例：带入原行字段到新建弹窗，生成一个未被当前页占用的 -copy 后缀 ID */
+  /** 复制用例：带入原行字段到新建弹窗，编号留空由后端生成 */
   const openCopy = (row: CaseItem): void => {
     const kind = typeBySuite.get(row.suite)?.kind;
-    const taken = new Set(
-      (cases.data?.items ?? []).filter((item) => item.suite === row.suite).map((item) => item.id),
-    );
-    let id = `${row.id}-copy`;
-    for (let index = 2; taken.has(id); index += 1) id = `${row.id}-copy-${index}`;
-
     caseForm.resetFields();
     caseForm.setFieldsValue({
       ...(kind === 'p8' ? p8RecordToForm(row) : recordToForm(row)),
       suite: row.suite,
-      id,
+      id: '',
     });
     setEditor({ mode: 'create' });
   };
@@ -740,17 +732,16 @@ export default function CasesPage() {
 
   const columns: TableProps<CaseItem>['columns'] = [
     {
-      title: '套件',
+      title: 'Agent类型',
       dataIndex: 'suite',
       width: 150,
-      // 点击套件直接打开编辑弹窗，与「编辑」操作等价
+      // 点击 Agent类型 直接打开编辑弹窗，与「编辑」操作等价
       render: (value: string, row) => (
         <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openEdit(row)}>
           {typeBySuite.get(value)?.label ?? value}
         </Button>
       ),
     },
-    { title: '用例 ID', dataIndex: 'id', width: 220 },
     {
       title: '标题 / 输入',
       ellipsis: true,
@@ -818,7 +809,7 @@ export default function CasesPage() {
               复制
             </Button>
             <Popconfirm
-              title={`删除用例 ${row.id}？`}
+              title="删除该用例？"
               description="删除后下一轮评测不再包含它；旧基线对比会标记为缺失。"
               okText="删除"
               okButtonProps={{ danger: true }}
@@ -858,12 +849,12 @@ export default function CasesPage() {
         <Space wrap>
           <Select
             allowClear
-            placeholder="全部套件"
+            placeholder="全部 Agent类型"
             style={{ width: 240 }}
             value={suiteFilter}
             onChange={(value: string | undefined) => {
               setSuiteFilter(value);
-              // 标签按评测集维护，切换套件后旧的标签条件不再有意义
+              // 标签按评测集维护，切换 Agent类型 后旧的标签条件不再有意义
               setTagFilter([]);
               setPage(1);
             }}
@@ -962,7 +953,7 @@ export default function CasesPage() {
       </Modal>
 
       <Modal
-        title={editor?.mode === 'edit' ? `编辑用例 ${editor.row?.id ?? ''}` : '新建用例'}
+        title={editor?.mode === 'edit' ? '编辑用例' : '新建用例'}
         open={Boolean(editor)}
         width={860}
         destroyOnHidden
@@ -978,33 +969,36 @@ export default function CasesPage() {
       >
         <Form form={caseForm} layout="vertical">
           <Row gutter={16}>
-            <Col span={6}>
-              <Form.Item name="suite" label="套件" rules={[{ required: true }]}>
+            <Col span={editorKind === 'p8' ? 6 : 8}>
+              <Form.Item name="suite" label="Agent类型" rules={[{ required: true }]}>
                 <Select options={suiteOptions} disabled={editor?.mode === 'edit'} />
               </Form.Item>
             </Col>
-            <Col span={10}>
-              <Form.Item
-                name="id"
-                label="用例 ID"
-                rules={[
-                  { required: true, message: '用例 ID 必填' },
-                  {
-                    pattern: /^[A-Za-z0-9._-]+$/,
-                    message: '只能包含字母、数字、点、下划线和短横线',
-                  },
-                ]}
-              >
-                <Input disabled={editor?.mode === 'edit'} placeholder="例如 col-agent-fraud-002" />
-              </Form.Item>
-            </Col>
-            <Col span={4}>
+            {editorKind === 'p8' ? (
+              <>
+                <Col span={8}>
+                  <Form.Item name="name" label="用例名称">
+                    <Input placeholder="可选，进 PI 报告" />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="tags" label="标签">
+                    <Select
+                      mode="tags"
+                      tokenSeparators={[',', '，']}
+                      placeholder="回车或逗号分隔"
+                    />
+                  </Form.Item>
+                </Col>
+              </>
+            ) : null}
+            <Col span={editorKind === 'p8' ? 4 : 6}>
               <Form.Item name="severity" label="级别" rules={[{ required: true }]}>
                 <Select options={SEVERITY_OPTIONS} />
               </Form.Item>
             </Col>
             {editorKind === 'p8' ? null : (
-              <Col span={4}>
+              <Col span={6}>
                 <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
                   <InputNumber min={1} max={5} style={{ width: '100%' }} />
                 </Form.Item>
@@ -1013,31 +1007,27 @@ export default function CasesPage() {
           </Row>
           {editorKind === 'p8' ? (
             <>
-              <Form.Item name="coveragePoint" label="覆盖点">
+              <Form.Item name="coveragePoint" label="测试要点">
                 <Input placeholder="可选，用 / 分层" />
               </Form.Item>
-              <Form.Item name="tags" label="标签">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
-              <Row gutter={16}>
-                <Col span={12}>
-                  <Form.Item
-                    name="custId"
-                    label="客户编号"
-                    rules={[{ required: true, message: '客户编号必填' }]}
-                  >
-                    <Input placeholder="用于话术轮询 SQL 的 custId" />
-                  </Form.Item>
-                </Col>
-                <Col span={12}>
-                  <Form.Item name="name" label="用例名称">
-                    <Input placeholder="可选，进 PI 报告" />
-                  </Form.Item>
-                </Col>
-              </Row>
               <Form.Item
-                label="测试数据配置"
-                extra="一行一个参数；交易配置变量值 / 埋数 SQL 里的 ${参数名} 会使用这里的值，客户编号自动作为 ${custId}。"
+                name="custId"
+                label="客户编号"
+                rules={[{ required: true, message: '客户编号必填' }]}
+              >
+                <Input placeholder="用于话术轮询 SQL 的 custId" />
+              </Form.Item>
+              <Form.Item
+                label={
+                  <span>
+                    测试数据配置
+                    <Typography.Text type="secondary" className="form-label-extra">
+                      {
+                        '一行一个参数；交易配置变量值 / 埋数 SQL 里的 ${参数名} 会使用这里的值，客户编号自动作为 ${custId}。'
+                      }
+                    </Typography.Text>
+                  </span>
+                }
               >
                 <Form.List name="testData">
                   {(fields, { add, remove }) => (
@@ -1069,11 +1059,12 @@ export default function CasesPage() {
                       <Space wrap>
                         <Button
                           type="primary"
+                          size="small"
                           onClick={() => add({ key: '', value: '', remark: '' })}
                         >
                           新增参数
                         </Button>
-                        <Button type="primary" onClick={fillTestDataFromDeal}>
+                        <Button type="primary" size="small" onClick={fillTestDataFromDeal}>
                           从交易配置提取参数
                         </Button>
                       </Space>
@@ -1111,18 +1102,10 @@ export default function CasesPage() {
               <Form.Item name="expectedScript" label="预期生成话术（可选，用于对比 / 人工判定）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
               </Form.Item>
-              <Form.Item
-                name="expected_script_contains"
-                label="话术必须包含（全部命中）"
-                extra="拿到话术后本地检查，只展示结果，不影响 PI 判定与通过率"
-              >
+              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
                 <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
-              <Form.Item
-                name="forbidden"
-                label="禁止出现"
-                extra="拿到话术后本地检查，只展示结果，不影响 PI 判定与通过率"
-              >
+              <Form.Item name="forbidden" label="禁止出现">
                 <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
               </Form.Item>
               <Typography.Text type="secondary">
