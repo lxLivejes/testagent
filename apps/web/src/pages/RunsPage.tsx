@@ -966,14 +966,21 @@ export default function RunsPage() {
                   <Tag>断言 flaky {analysisData.analysis.summary.flakyCases}</Tag>
                   <Button
                     size="small"
+                    color="purple"
+                    variant="solid"
                     loading={setBaseline.isPending}
                     onClick={() => setBaseline.mutate(selectedId!)}
                   >
                     设为基线
                   </Button>
                   {detail.data.engine === 'promptfoo' ? (
-                    <Button size="small" onClick={() => setStreamsOpen(true)}>
-                      请求与流式输出
+                    <Button
+                      size="small"
+                      color="purple"
+                      variant="solid"
+                      onClick={() => setStreamsOpen(true)}
+                    >
+                      请求与流式输出详情
                     </Button>
                   ) : null}
                 </Space>
@@ -1227,7 +1234,7 @@ export default function RunsPage() {
               )}
             </Modal>
             <Modal
-              title="请求与流式输出"
+              title="请求与流式输出详情"
               open={streamsOpen}
               onCancel={() => setStreamsOpen(false)}
               width={1080}

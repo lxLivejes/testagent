@@ -1230,8 +1230,8 @@ export default function CasesPage() {
           <Form.Item name="kind" label="类型" rules={[{ required: true }]}>
             <Select
               options={[
-                { value: 'promptfoo', label: '对话（Promptfoo）' },
-                { value: 'p8', label: 'P8 接口测试' },
+                { value: 'promptfoo', label: '对话式' },
+                { value: 'p8', label: 'P8' },
               ]}
             />
           </Form.Item>
