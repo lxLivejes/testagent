@@ -732,8 +732,8 @@ export default function CasesPage() {
       id: '',
       severity: 'P2',
       repeat: 1,
-      // 只有内置 collection-agent 用 suite 作为默认标签；新建评测集 id 是 UUID，不能当标签
-      tags: suite === 'collection-agent' ? [suite] : [],
+      // 标签由用户按需填写；空标签由后端归一化为 untagged
+      tags: [],
       // 对话用例默认值
       query: '',
       title: '',
