@@ -69,6 +69,13 @@ npm run db:migrate
 真实评测走 `promptfoo eval` 子进程（`PROMPTFOO_BIN` 指向 Promptfoo 可执行文件，默认 `promptfoo`；
 本地未装时设为本地安装路径，或 `PROMPTFOO_BASE_ARGS` 补充安装/启动参数）。providers 目录的 CommonJS provider 由 Promptfoo 直接加载，无需额外配置。
 
+Agent 单次响应超时默认 3 分钟（Agent 配置 `response.timeoutMs`，未配置回退 180000）。需要全局调整时设置
+`AGENT_RESPONSE_TIMEOUT_MS`（毫秒），优先级：环境变量 → Agent 配置 → 180000；该值只用于 provider 的
+Agent HTTP 请求超时。整体评测超时由 Runner 计算：
+`ceil(用例数 × repeat / EVAL_CASES_CONCURRENCY) × (Agent 超时 + judge 超时) + EVAL_TIMEOUT_BUFFER_MS`，
+并受 `EVAL_MAX_TIMEOUT_MS` 上限约束。`EVAL_CASES_CONCURRENCY` 默认 5（1–20，1 为串行），只作用于对话评测的
+Promptfoo 用例；P8 链路仍逐条串行。并发调高前先确认被测 Agent 与 judge 的限流能力。
+
 AG-UI 与对话 SSE provider 共用 `providers/judge.js` 的 LLM judge，优先直连 OpenAI 兼容接口：配置 `JUDGE_API_BASE_URL`、`JUDGE_API_KEY`、
 `JUDGE_MODEL`（可选 `JUDGE_TIMEOUT_MS`，默认 120s），请求 `POST {base}/chat/completions`，返回
 `score / passed / dimensions / reason`；未配置时回退到外部 `JUDGE_BASE_URL`（或 `COLLECTION_BASE_URL`）

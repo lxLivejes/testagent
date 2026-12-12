@@ -222,6 +222,7 @@ apps/web/src/
 - 每个服务都有 healthcheck；`app` 通过 `depends_on.condition: service_healthy` 等 DB 就绪。
 - 环境变量三处同步：代码默认值（`apps/server/src/env.ts`）+ `.env.example` + compose 映射；必填项不设默认值。
 - PI 接入变量：`PI_API_BASE_URL`、`PI_API_USERNAME`、`PI_API_PASSWORD`（或 `PI_API_TOKEN`）、`PI_HTTP_TIMEOUT_MS`（默认 10000）、`PI_P8_TIMEOUT_MS`（默认 90000）、`PI_ENV_CACHE_TTL_MS`（默认 60000）。服务账号必须是专用账号并加入要展示/执行的团队，同时作为 P8 运行的操作人（报告归属与团队作用域），前端不再填写。PI 同渠道重复登录会踢掉旧会话。
+- Agent 响应/评测超时：`AGENT_RESPONSE_TIMEOUT_MS`（毫秒，可选）只用于 provider 的单次 Agent 请求，优先级为环境变量 → Agent 配置 `response.timeoutMs` → 180000。Runner 的整体超时按 `ceil(用例数 × repeat / EVAL_CASES_CONCURRENCY) × (Agent 超时 + judge 超时) + EVAL_TIMEOUT_BUFFER_MS` 计算，并受 `EVAL_MAX_TIMEOUT_MS` 上限约束。`EVAL_CASES_CONCURRENCY` 默认 5（1–20，1 为串行），只影响对话评测的 Promptfoo 用例；P8 仍逐条串行。
 - 密钥只通过 `.env` / 环境变量 / 只读挂载传入，不进镜像、不进 git。
 - 日志轮转：`max-size: 5m`、`max-file: 3`；Node 服务设置堆上限；时区统一 `Asia/Shanghai`。
 - DB 端口映射为 `0.0.0.0:35101:5432`（当前为对外暴露，如需仅本机访问改回 `127.0.0.1`），不对外暴露的前提是保持本机绑定；容器访问宿主机加 `host.docker.internal:host-gateway`。

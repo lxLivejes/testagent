@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
 import type { AgentConfig } from '@testagent/shared';
+import { env } from '../../env.js';
 import { validation } from '../../errors.js';
 
 /**
@@ -124,24 +125,37 @@ export async function buildPromptfooConfig(
   };
 }
 
+/**
+ * 超时优先级：AGENT_RESPONSE_TIMEOUT_MS（环境变量）→ Agent 配置 response.timeoutMs → 180000。
+ * 环境变量放第一位：Agent 保存时 Zod 已把默认值固化进 config，只作兜底的话改 env 不会生效。
+ * 该值同时用于 provider 的 HTTP 请求超时和 Runner 终止评测子进程。
+ */
+export function resolveAgentTimeout(
+  agentConfig: AgentConfig | undefined,
+  envTimeoutMs: number | undefined = env.AGENT_RESPONSE_TIMEOUT_MS,
+): number {
+  return envTimeoutMs ?? agentConfig?.response?.timeoutMs ?? 180000;
+}
+
 export function pickProvider(agentConfig: AgentConfig | undefined): {
   id: string;
   label: string;
   timeoutMs: number;
 } {
   const format = agentConfig?.response?.format ?? 'sse';
+  const timeoutMs = resolveAgentTimeout(agentConfig);
   // Agent 类型为 agui 走 AG-UI provider，否则走对话 SSE provider
   if (format === 'agui') {
     return {
       id: providerUrl('agui-stream.js'),
       label: 'testagent-agui',
-      timeoutMs: agentConfig?.response?.timeoutMs ?? 180000,
+      timeoutMs,
     };
   }
   return {
     id: providerUrl('chat-stream.js'),
     label: 'testagent-chat',
-    timeoutMs: agentConfig?.response?.timeoutMs ?? 180000,
+    timeoutMs,
   };
 }
 

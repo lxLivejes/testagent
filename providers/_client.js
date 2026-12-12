@@ -61,7 +61,7 @@ function defaultAgentConfig() {
       },
     },
     headers: {},
-    timeoutMs: 180000,
+    timeoutMs: Number(process.env.AGENT_RESPONSE_TIMEOUT_MS) || 180000,
   };
 }
 
@@ -112,7 +112,9 @@ function resolveAgentConfig(config = {}) {
     merged[key] = v && !v.startsWith('/') ? `/${v}` : v;
   }
   if (!merged.auth.type) merged.auth.type = merged.auth.token ? 'token' : 'login';
-  merged.timeoutMs = Number(merged.timeoutMs) || 180000;
+  // 优先级与环境变量一致：AGENT_RESPONSE_TIMEOUT_MS → YAML/Agent 配置 → 180000
+  merged.timeoutMs =
+    Number(process.env.AGENT_RESPONSE_TIMEOUT_MS) || Number(merged.timeoutMs) || 180000;
   return merged;
 }
 

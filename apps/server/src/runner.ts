@@ -9,6 +9,7 @@ import type { RunAnalysisSnapshot } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { RunLogWriter } from './log-writer.js';
+import { env } from './env.js';
 import { buildPromptfooConfig, storeRunConfig } from './modules/runs/config.js';
 import { analyzePromptfooResult } from './modules/runs/analysis.js';
 import { executeP8Run } from './modules/runs/p8-executor.js';
@@ -22,7 +23,31 @@ import { getJudgePrompt } from './modules/settings/service.js';
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/**
+ * 整体评测超时（毫秒）：
+ * - 每批预算 = 单次 Agent 响应超时 + judge 超时（judge 在 provider 调用内串行执行）；
+ * - 批次数 = ceil(用例数 × repeat / 并发度)；
+ * - 再加启动 / 登录缓冲，并以绝对上限收口，避免大用例集算出过大的预算。
+ */
+export function computeEvalTimeout(input: {
+  perCaseTimeoutMs: number;
+  caseCount: number;
+  repeat: number;
+  concurrency: number;
+  judgeTimeoutMs?: number;
+  bufferMs?: number;
+  maxMs?: number;
+}): number {
+  // judge 超时与 providers/judge.js 保持一致（JUDGE_TIMEOUT_MS，默认 120s）
+  const judgeTimeoutMs = input.judgeTimeoutMs ?? (Number(process.env.JUDGE_TIMEOUT_MS) || 120_000);
+  const bufferMs = input.bufferMs ?? env.EVAL_TIMEOUT_BUFFER_MS;
+  const maxMs = input.maxMs ?? env.EVAL_MAX_TIMEOUT_MS;
+  const calls = Math.max(1, input.caseCount) * Math.max(1, input.repeat);
+  const concurrency = Math.max(1, input.concurrency);
+  const total =
+    Math.ceil(calls / concurrency) * (input.perCaseTimeoutMs + judgeTimeoutMs) + bufferMs;
+  return Math.min(total, maxMs);
+}
 
 class Runner {
   private db: Kysely<Database> | null = null;
@@ -173,12 +198,21 @@ class Runner {
       });
     storeRunConfig(db, id, text);
 
+    const repeat = Math.max(1, run.repeat);
+    const concurrency = env.EVAL_CASES_CONCURRENCY;
+    const totalTimeoutMs = computeEvalTimeout({
+      perCaseTimeoutMs: timeoutMs,
+      caseCount: selectedCaseIds.length,
+      repeat,
+      concurrency,
+    });
+
     const configPath = path.join(os.tmpdir(), `promptfoo-${id}.yaml`);
     const resultPath = path.join(os.tmpdir(), `promptfoo-${id}-result.json`);
     try {
       await fs.writeFile(configPath, text, 'utf8');
       writer.append(
-        `promptfoo: 配置已生成（provider=${providerLabel}, cases=${selectedCaseIds.length}, timeoutMs=${timeoutMs}）\n`,
+        `promptfoo: 配置已生成（provider=${providerLabel}, cases=${selectedCaseIds.length}, repeat=${repeat}, concurrency=${concurrency}, timeoutMs=${timeoutMs}, totalTimeoutMs=${totalTimeoutMs}）\n`,
       );
 
       const bin = process.env.PROMPTFOO_BIN ?? 'promptfoo';
@@ -202,9 +236,9 @@ class Runner {
         resultPath,
         '--no-progress-bar',
         '--max-concurrency',
-        '1',
+        String(concurrency),
       ];
-      if (run.repeat > 1) args.push('--repeat', String(run.repeat));
+      if (repeat > 1) args.push('--repeat', String(repeat));
 
       const child = spawn(bin, args, {
         cwd: process.cwd(),
@@ -222,13 +256,19 @@ class Runner {
 
       // 监听要在任何 await 之前挂上：子进程可能很快退出，错过 close 会永远卡在 running
       let outcome: OutcomeRecord = { code: null, signal: null, error: null };
-      let polling = true;
       let settled = false;
+      let cancelWatch: ReturnType<typeof setInterval> | null = null;
+      const stopCancelWatch = (): void => {
+        if (cancelWatch) {
+          clearInterval(cancelWatch);
+          cancelWatch = null;
+        }
+      };
       const settleOutcome = (record: OutcomeRecord): void => {
         if (settled) return;
         settled = true;
+        stopCancelWatch();
         outcome = record;
-        void pollStatus();
       };
       child.on('error', (err) => {
         if (settled) return;
@@ -239,20 +279,25 @@ class Runner {
         settleOutcome({ code, signal, error: null });
       });
 
-      async function pollStatus(): Promise<void> {
-        if (!polling) return;
-        await sleep(500);
-        const cur = await db
-          .selectFrom('runs')
+      // 运行期间轮询取消状态：用户取消要尽快杀掉子进程组，不能等整体超时（可能几小时）
+      cancelWatch = setInterval(() => {
+        if (settled) {
+          stopCancelWatch();
+          return;
+        }
+        db.selectFrom('runs')
           .select('status')
           .where('id', '=', id)
-          .executeTakeFirst();
-        // 用户取消直接置为 cancelled：停止执行并杀掉子进程组，避免孤儿进程
-        if (cur?.status === 'cancelled') {
-          killProcessGroup(child, 5000);
-        }
-        polling = false;
-      }
+          .executeTakeFirst()
+          .then((cur) => {
+            if (cur?.status === 'cancelled') {
+              stopCancelWatch();
+              killProcessGroup(child, 5000);
+            }
+          })
+          .catch(() => {});
+      }, 1000);
+      cancelWatch.unref?.();
 
       const cancelled = false;
       let timedOut = false;
@@ -260,7 +305,7 @@ class Runner {
         // 评测超时按超时失败处理，不置 cancelled（用户取消才是 cancelled 语义）
         timedOut = true;
         killProcessGroup(child, 5000);
-      }, timeoutMs);
+      }, totalTimeoutMs);
       cancelTimer.unref?.();
 
       child.stdout.on('data', (chunk) => writer.append(chunk.toString()));
@@ -311,7 +356,7 @@ class Runner {
         errorMessage = '已取消';
       } else if (timedOut) {
         status = 'failed';
-        errorMessage = `评测超时（timeoutMs=${timeoutMs}）`;
+        errorMessage = `评测超时（totalTimeoutMs=${totalTimeoutMs}, cases=${selectedCaseIds.length}, repeat=${repeat}, concurrency=${concurrency}）`;
       } else if (outcomeError) {
         status = 'failed';
         errorMessage = outcomeError.message;

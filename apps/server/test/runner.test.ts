@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { makeFakeRunDb, type RunFakeStore } from './fixtures/fake-run-db.js';
 import { runner } from '../src/runner.js';
+import { env } from '../src/env.js';
 
 const FIXTURE = fileURLToPath(new URL('./fixtures/fake-promptfoo.cjs', import.meta.url));
 
@@ -413,19 +414,30 @@ describe('Promptfoo Runner', () => {
 
   it('超时：按 Agent timeoutMs 终止，状态为 failed 且错误说明超时', async () => {
     process.env.FAKE_PROMPTFOO_STUB = '1';
-    const { db, store } = makeStore();
-    runner.start(db, undefined);
-    store.runs.push(makeRunRow('run-timeout'));
-    runner.submit('run-timeout');
-    const status = await waitForStatus(db, 'run-timeout', 3000);
-    expect(status).toBe('failed');
+    // 整体超时 = 批次 × (Agent 超时 + judge 超时) + 缓冲；测试里把后两者压小，避免等真实默认值
+    const prevJudgeTimeout = process.env.JUDGE_TIMEOUT_MS;
+    const prevBuffer = env.EVAL_TIMEOUT_BUFFER_MS;
+    process.env.JUDGE_TIMEOUT_MS = '10';
+    env.EVAL_TIMEOUT_BUFFER_MS = 20;
+    try {
+      const { db, store } = makeStore();
+      runner.start(db, undefined);
+      store.runs.push(makeRunRow('run-timeout'));
+      runner.submit('run-timeout');
+      const status = await waitForStatus(db, 'run-timeout', 3000);
+      expect(status).toBe('failed');
 
-    const finished = await db
-      .selectFrom('runs')
-      .selectAll()
-      .where('id', '=', 'run-timeout')
-      .executeTakeFirst();
-    expect(finished?.error).toContain('评测超时');
+      const finished = await db
+        .selectFrom('runs')
+        .selectAll()
+        .where('id', '=', 'run-timeout')
+        .executeTakeFirst();
+      expect(finished?.error).toContain('评测超时');
+    } finally {
+      if (prevJudgeTimeout === undefined) delete process.env.JUDGE_TIMEOUT_MS;
+      else process.env.JUDGE_TIMEOUT_MS = prevJudgeTimeout;
+      env.EVAL_TIMEOUT_BUFFER_MS = prevBuffer;
+    }
   });
 
   it('二进制缺失：子进程 spawn 报错时状态为 failed 且错误可读', async () => {
