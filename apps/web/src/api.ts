@@ -23,6 +23,8 @@ import type {
   RunStreamsResponse,
   ScriptQuerySettings,
   ScriptQuerySettingsInput,
+  ScriptRulesInput,
+  ScriptRulesSettings,
   SetRunVerdictInput,
   TrendCasesResponse,
   TrendResponse,
@@ -144,6 +146,15 @@ export const api = {
     }),
   resetScriptQuerySettings: () =>
     request<ScriptQuerySettings>('/api/settings/script-query', { method: 'DELETE' }),
+
+  scriptRulesSettings: () => request<ScriptRulesSettings>('/api/settings/script-rules'),
+  saveScriptRulesSettings: (input: ScriptRulesInput) =>
+    request<ScriptRulesSettings>('/api/settings/script-rules', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetScriptRulesSettings: () =>
+    request<ScriptRulesSettings>('/api/settings/script-rules', { method: 'DELETE' }),
 
   p8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal'),
   saveP8DealSettings: (input: P8DealConfigInput) =>

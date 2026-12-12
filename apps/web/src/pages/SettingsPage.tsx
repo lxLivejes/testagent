@@ -172,6 +172,144 @@ function ScriptQueryPanel() {
   );
 }
 
+/** 输入框按中英文逗号 / 换行分词；服务端保存时还会再去一次空与重复 */
+function parseRuleText(text: string | undefined): string[] {
+  return Array.from(
+    new Set(
+      String(text ?? '')
+        .split(/[\n,，]+/)
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+const RULE_TABS = {
+  mustContain: {
+    label: '话术必须包含',
+    fieldLabel: '话术必须包含（全部命中）',
+    description:
+      '实际话术必须包含这里的每一个词。维护好的全局词可在用例编辑时一键引用，或从下拉中逐条选择。',
+  },
+  forbidden: {
+    label: '禁止出现',
+    fieldLabel: '禁止出现',
+    description:
+      '实际话术出现任意一个词即判为不通过。维护好的全局词可在用例编辑时一键引用，或从下拉中逐条选择。',
+  },
+} as const;
+
+type RuleField = keyof typeof RULE_TABS;
+
+/** 全局话术词库：两个子 tab 各自独立保存，只更新自己那一项 */
+function ScriptRuleTab({ field }: { field: RuleField }) {
+  const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
+  const [form] = Form.useForm<{ text?: string }>();
+
+  const settings = useQuery({
+    queryKey: ['script-rules-settings'],
+    queryFn: api.scriptRulesSettings,
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (!settings.data || form.isFieldTouched('text')) return;
+    form.setFieldsValue({ text: settings.data[field].join('，') });
+  }, [settings.data, field, form]);
+
+  const save = useMutation({
+    mutationFn: (items: string[]) => {
+      const base = settings.data;
+      return api.saveScriptRulesSettings({
+        mustContain: field === 'mustContain' ? items : (base?.mustContain ?? []),
+        forbidden: field === 'forbidden' ? items : (base?.forbidden ?? []),
+      });
+    },
+    onSuccess: (data) => {
+      message.success(`已保存「${RULE_TABS[field].label}」`);
+      queryClient.setQueryData(['script-rules-settings'], data);
+      form.setFieldsValue({ text: data[field].join('，') });
+    },
+    onError: (error: Error) => message.error('保存失败：' + error.message),
+  });
+
+  const currentItems = () => parseRuleText(form.getFieldValue('text'));
+  const updatedAt = settings.data?.updatedAt
+    ? new Date(settings.data.updatedAt).toLocaleString('zh-CN')
+    : '未配置';
+  const savedCount = settings.data?.[field].length ?? 0;
+
+  return (
+    <>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        {RULE_TABS[field].description}
+        {' 多个词用英文逗号、中文逗号或换行分隔。'}
+      </Typography.Paragraph>
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={() => {
+          if (settings.data) save.mutate(currentItems());
+        }}
+      >
+        <Form.Item
+          name="text"
+          label={RULE_TABS[field].fieldLabel}
+          extra={`当前状态：${updatedAt}；已保存 ${savedCount} 项`}
+        >
+          <Input.TextArea
+            rows={8}
+            spellCheck={false}
+            placeholder="例如：逾期金额, 还款日, 最低还款额"
+          />
+        </Form.Item>
+        <Space>
+          <Button
+            type="primary"
+            htmlType="submit"
+            loading={save.isPending}
+            disabled={!settings.data}
+          >
+            保存
+          </Button>
+          <Popconfirm
+            title={`清空「${RULE_TABS[field].label}」？`}
+            description="只清空这一项全局词库，另一项不受影响。"
+            okText="清空"
+            onConfirm={() => save.mutate([])}
+          >
+            <Button loading={save.isPending} disabled={!settings.data || savedCount === 0}>
+              清空本项
+            </Button>
+          </Popconfirm>
+        </Space>
+      </Form>
+    </>
+  );
+}
+
+function ScriptConfigPanel() {
+  return (
+    <Tabs
+      defaultActiveKey="sql"
+      items={[
+        { key: 'sql', label: '话术查询SQL', children: <ScriptQueryPanel /> },
+        {
+          key: 'mustContain',
+          label: RULE_TABS.mustContain.label,
+          children: <ScriptRuleTab field="mustContain" />,
+        },
+        {
+          key: 'forbidden',
+          label: RULE_TABS.forbidden.label,
+          children: <ScriptRuleTab field="forbidden" />,
+        },
+      ]}
+    />
+  );
+}
+
 export default function SettingsPage() {
   return (
     <>
@@ -183,7 +321,7 @@ export default function SettingsPage() {
         items={[
           { key: 'agents', label: 'Agent 配置', children: <AgentConfigPanel /> },
           { key: 'deal', label: '交易配置', children: <P8DealPanel /> },
-          { key: 'script', label: '话术查询', children: <ScriptQueryPanel /> },
+          { key: 'script', label: '话术配置', children: <ScriptConfigPanel /> },
           { key: 'judge', label: '提示词配置', children: <JudgePromptPanel /> },
         ]}
       />

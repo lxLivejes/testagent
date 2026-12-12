@@ -834,4 +834,30 @@ export interface ScriptQuerySettings {
   updatedAt: string | null;
 }
 
+/* ── 全局话术词库（话术必须包含 / 禁止出现） ───────────────── */
+
+/**
+ * 全局话术词库：供「新建/编辑用例」的「话术必须包含」「禁止出现」引用。
+ * 只作为编辑时的词库，运行时不自动参与判定；空串与重复项由服务端保存时清理。
+ */
+export const ScriptRulesSettingsSchema = z.object({
+  mustContain: z
+    .array(z.string().trim().max(200, '单个词不能超过 200 字'))
+    .max(200, '最多 200 个词')
+    .default([]),
+  forbidden: z
+    .array(z.string().trim().max(200, '单个词不能超过 200 字'))
+    .max(200, '最多 200 个词')
+    .default([]),
+});
+
+export type ScriptRulesInput = z.input<typeof ScriptRulesSettingsSchema>;
+
+export interface ScriptRulesSettings {
+  mustContain: string[];
+  forbidden: string[];
+  configured: boolean;
+  updatedAt: string | null;
+}
+
 export * from './p8-template.js';

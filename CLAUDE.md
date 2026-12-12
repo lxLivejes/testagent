@@ -54,7 +54,7 @@ apps/server/src/
   modules/case-sets/     评测集（cases.suite / runs.type 的归属）
   modules/pi/            PI 环境目录代理（安全投影，不泄露 targetDb 凭据）
   modules/script-query/  话术查询 SQL 受限解析 + param-query 轮询
-  modules/settings/      全局配置（judge 提示词 / P8 话术 SQL / P8 交易配置）
+  modules/settings/      全局配置（judge 提示词 / P8 话术 SQL / 全局话术词库 / P8 交易配置）
   test/*.test.ts         Vitest 单测与路由契约测试
 packages/db/
   migrations/NNN_*.sql   只增不改；已应用的迁移禁止编辑
@@ -209,7 +209,8 @@ apps/web/src/
   - 趋势映射：逐轮分数透传、历史运行回落整体均分、部分运行不把未选用例补成失败点；
   - Promptfoo 运行器状态机（成功/断言失败/非零退出/用户取消/超时/缺二进制）、运行配置生成（fake db + fake promptfoo 子进程，不依赖 PG）；
   - PI 接入：token 单飞 / 401 重登 / 环境安全投影、P8 执行器四态映射与 SKIP 口径、话术 SQL 解析与轮询（命中 / 超时 / 连续失败 / 取消）、评测集与 P8 运行创建契约；
-  - P8 交易配置：settings 读写契约、报文 / 模板二选一、变量与测试数据参数代入、缺参数记 ERROR。
+  - P8 交易配置：settings 读写契约、报文 / 模板二选一、变量与测试数据参数代入、缺参数记 ERROR；
+  - 全局话术词库：`p8.scriptRules` 读写契约、去空去重、超长校验。
 - DB / 集成测试待补，需单独标记，默认 `npm test` 不依赖外部环境。
 - 修 bug 先补能复现的测试；性能相关工具（worker、轮询、批写）也要有测试。
 - CI（`.github/workflows/ci.yml`）执行：`format:check → lint → typecheck → test → build`。

@@ -122,18 +122,82 @@ describe('配置接口：P8 交易配置', () => {
     expect(reset.json().data).toEqual({ configured: false, config: null, updatedAt: null });
     await app.close();
   });
+});
 
-  it('模板直接引用 {{custId}} 时允许变量为空', async () => {
+describe('配置接口：全局话术词库', () => {
+  it('保存时去空去重，读取与清空', async () => {
     const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
     const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
 
+    const empty = await app.inject({ method: 'GET', url: '/api/settings/script-rules' });
+    expect(empty.json().data).toEqual({
+      mustContain: [],
+      forbidden: [],
+      configured: false,
+      updatedAt: null,
+    });
+
     const saved = await app.inject({
       method: 'PUT',
-      url: '/api/settings/p8-deal',
-      payload: { txCode: 'T1', messageTemplate: '<id>{{custId}}</id>', vars: {} },
+      url: '/api/settings/script-rules',
+      payload: {
+        mustContain: [' 逾期金额 ', '逾期金额', ''],
+        forbidden: ['保证下款', '保证下款', '暴力催收'],
+      },
     });
     expect(saved.statusCode).toBe(200);
-    expect(saved.json().data.config.messageTemplate).toBe('<id>{{custId}}</id>');
+    expect(saved.json().data).toMatchObject({
+      mustContain: ['逾期金额'],
+      forbidden: ['保证下款', '暴力催收'],
+      configured: true,
+    });
+
+    const read = await app.inject({ method: 'GET', url: '/api/settings/script-rules' });
+    expect(read.json().data.mustContain).toEqual(['逾期金额']);
+    expect(read.json().data.forbidden).toEqual(['保证下款', '暴力催收']);
+
+    // 两项都为空等同于未配置：删除记录，前端回到未配置状态
+    const cleared = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-rules',
+      payload: { mustContain: [], forbidden: [] },
+    });
+    expect(cleared.json().data).toEqual({
+      mustContain: [],
+      forbidden: [],
+      configured: false,
+      updatedAt: null,
+    });
+    expect(store.settings).toEqual([]);
+
+    await app.close();
+  });
+
+  it('单个词超长返回 VALIDATION_ERROR，DELETE 清空', async () => {
+    const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+
+    const invalid = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-rules',
+      payload: { mustContain: ['x'.repeat(201)], forbidden: [] },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe('VALIDATION_ERROR');
+    expect(invalid.json().message).toContain('200');
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-rules',
+      payload: { mustContain: ['逾期'], forbidden: ['保证下款'] },
+    });
+    const reset = await app.inject({ method: 'DELETE', url: '/api/settings/script-rules' });
+    expect(reset.json().data).toEqual({
+      mustContain: [],
+      forbidden: [],
+      configured: false,
+      updatedAt: null,
+    });
 
     await app.close();
   });

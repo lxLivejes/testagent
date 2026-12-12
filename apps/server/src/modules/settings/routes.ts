@@ -3,18 +3,22 @@ import {
   JudgePromptSettingsSchema,
   P8DealConfigSchema,
   ScriptQuerySettingsSchema,
+  ScriptRulesSettingsSchema,
 } from '@testagent/shared';
 import { ok } from '../../http.js';
 import {
   getJudgePromptSettings,
   getP8DealSettings,
   getScriptQuerySettings,
+  getScriptRulesSettings,
   resetJudgePromptSettings,
   resetP8DealSettings,
   resetScriptQuerySettings,
+  resetScriptRulesSettings,
   saveJudgePromptSettings,
   saveP8DealSettings,
   saveScriptQuerySettings,
+  saveScriptRulesSettings,
 } from './service.js';
 
 export function registerSettingsRoutes(app: FastifyInstance): void {
@@ -36,6 +40,16 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
   });
 
   app.delete('/api/settings/script-query', async () => ok(await resetScriptQuerySettings(app.db)));
+
+  // 全局话术词库：仅作用例编辑时引用，运行时不自动参与判定
+  app.get('/api/settings/script-rules', async () => ok(await getScriptRulesSettings(app.db)));
+
+  app.put('/api/settings/script-rules', async (request) => {
+    const input = ScriptRulesSettingsSchema.parse(request.body);
+    return ok(await saveScriptRulesSettings(app.db, input));
+  });
+
+  app.delete('/api/settings/script-rules', async () => ok(await resetScriptRulesSettings(app.db)));
 
   // P8 交易配置：全局单条，P8 运行时自动读取；保存时校验报文 / 模板 / 变量结构
   app.get('/api/settings/p8-deal', async () => ok(await getP8DealSettings(app.db)));

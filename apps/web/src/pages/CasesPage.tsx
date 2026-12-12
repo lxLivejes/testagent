@@ -226,6 +226,54 @@ function ExpectedFactsField() {
   );
 }
 
+/** 话术词库字段：全局词作为下拉可选项，并支持一键合并进当前用例 */
+function ScriptTermsField({
+  name,
+  label,
+  terms,
+}: {
+  name: 'expected_script_contains' | 'forbidden';
+  label: string;
+  terms: string[];
+}) {
+  const { message } = AntdApp.useApp();
+  const form = Form.useFormInstance();
+
+  const reference = () => {
+    if (!terms.length) {
+      message.info('全局词库为空，请先在「配置管理 → 话术配置」中维护');
+      return;
+    }
+    const current = (form.getFieldValue(name) as string[] | undefined) ?? [];
+    const merged = Array.from(
+      new Set([...current.map((item) => item.trim()).filter(Boolean), ...terms]),
+    );
+    form.setFieldValue(name, merged);
+    message.success(`已引用 ${terms.length} 个全局词`);
+  };
+
+  return (
+    <Form.Item
+      name={name}
+      label={
+        <Space size={8}>
+          <span>{label}</span>
+          <Button type="link" size="small" style={{ padding: 0 }} onClick={reference}>
+            引用全局配置
+          </Button>
+        </Space>
+      }
+    >
+      <Select
+        mode="tags"
+        tokenSeparators={[',', '，']}
+        options={terms.map((term) => ({ value: term, label: term }))}
+        placeholder="回车或逗号分隔"
+      />
+    </Form.Item>
+  );
+}
+
 function pickAdvanced(record: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(record).filter(([key]) => !STRUCTURED_KEYS.has(key)));
 }
@@ -482,6 +530,14 @@ export default function CasesPage() {
     queryFn: api.p8DealSettings,
     staleTime: 60_000,
   });
+  // 全局话术词库（配置管理 → 话术配置）：只作为编辑时的可选词，不自动参与运行判定
+  const scriptRules = useQuery({
+    queryKey: ['script-rules-settings'],
+    queryFn: api.scriptRulesSettings,
+    staleTime: 60_000,
+  });
+  const globalMustContain = scriptRules.data?.mustContain ?? [];
+  const globalForbidden = scriptRules.data?.forbidden ?? [];
 
   const typeBySuite = useMemo(() => {
     const map = new Map<string, RunTypeInfo>();
@@ -1112,15 +1168,15 @@ export default function CasesPage() {
               <Form.Item name="expectedScript" label="预期生成话术（可选，用于对比 / 人工判定）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
               </Form.Item>
-              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
-              <Form.Item name="forbidden" label="禁止出现">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
+              <ScriptTermsField
+                name="expected_script_contains"
+                label="话术必须包含（全部命中）"
+                terms={globalMustContain}
+              />
+              <ScriptTermsField name="forbidden" label="禁止出现" terms={globalForbidden} />
               <Typography.Text type="secondary">
-                P8 用例保存后，运行时会调用 PI 发起交易，并按「配置 → 话术查询」里的 SQL
-                轮询被测库获取实际话术。
+                P8 用例保存后，运行时会调用 PI 发起交易，并按「配置 → 话术配置 → 话术查询SQL」 里的
+                SQL 轮询被测库获取实际话术。
               </Typography.Text>
             </>
           ) : (
@@ -1184,12 +1240,12 @@ export default function CasesPage() {
               <Form.Item name="expected_script" label="预期生成话术（LLM judge 参考）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
               </Form.Item>
-              <Form.Item name="expected_script_contains" label="话术必须包含（全部命中）">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
-              <Form.Item name="forbidden" label="禁止出现">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
+              <ScriptTermsField
+                name="expected_script_contains"
+                label="话术必须包含（全部命中）"
+                terms={globalMustContain}
+              />
+              <ScriptTermsField name="forbidden" label="禁止出现" terms={globalForbidden} />
               <Form.Item name="source" label="来源">
                 <Input placeholder="可选" />
               </Form.Item>

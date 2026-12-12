@@ -3,12 +3,15 @@ import type { Database } from '@testagent/db';
 import {
   DEFAULT_JUDGE_PROMPT,
   P8DealConfigSchema,
+  ScriptRulesSettingsSchema,
   type JudgePromptSettings,
   type JudgePromptSettingsInput,
   type P8DealConfig,
   type P8DealSettings,
   type ScriptQuerySettings,
   type ScriptQuerySettingsInput,
+  type ScriptRulesInput,
+  type ScriptRulesSettings,
 } from '@testagent/shared';
 import { parseScriptQuery } from '../script-query/parser.js';
 
@@ -16,6 +19,7 @@ import { parseScriptQuery } from '../script-query/parser.js';
  * 全局配置读写。
  * - judge.prompt：LLM judge 提示词，未保存时回退内置默认值；
  * - p8.scriptQuery：P8 话术轮询 SQL；
+ * - p8.scriptRules：全局话术词库（必须包含 / 禁止出现），仅作用例编辑时引用；
  * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联。
  */
 export const JUDGE_PROMPT_KEY = 'judge.prompt';
@@ -114,6 +118,77 @@ export async function resetScriptQuerySettings(db: Kysely<Database>): Promise<Sc
 /** 运行开始时取话术 SQL；未配置返回空串，由执行器给出可读错误 */
 export async function getScriptQuerySql(db: Kysely<Database>): Promise<string> {
   return (await getScriptQuerySettings(db)).sql;
+}
+
+/* ── 全局话术词库（话术必须包含 / 禁止出现） ─────────────── */
+
+export const SCRIPT_RULES_KEY = 'p8.scriptRules';
+
+interface ScriptRules {
+  mustContain: string[];
+  forbidden: string[];
+}
+
+/** 保存前规范化：去首尾空格、去空项、去重，避免同一词重复出现在下拉里 */
+function normalizeRuleList(items: string[]): string[] {
+  return Array.from(new Set(items.map((item) => item.trim()).filter(Boolean)));
+}
+
+function normalizeScriptRules(input: ScriptRulesInput): ScriptRules {
+  const parsed = ScriptRulesSettingsSchema.parse(input);
+  return {
+    mustContain: normalizeRuleList(parsed.mustContain),
+    forbidden: normalizeRuleList(parsed.forbidden),
+  };
+}
+
+function savedScriptRules(value: unknown): ScriptRules {
+  // 手工改坏或历史结构一律当空词库，避免前端拿到半截数据
+  const parsed = ScriptRulesSettingsSchema.safeParse(value);
+  return parsed.success
+    ? {
+        mustContain: normalizeRuleList(parsed.data.mustContain),
+        forbidden: normalizeRuleList(parsed.data.forbidden),
+      }
+    : { mustContain: [], forbidden: [] };
+}
+
+export async function getScriptRulesSettings(db: Kysely<Database>): Promise<ScriptRulesSettings> {
+  const row = await db
+    .selectFrom('app_settings')
+    .selectAll()
+    .where('key', '=', SCRIPT_RULES_KEY)
+    .executeTakeFirst();
+  const rules = savedScriptRules(row?.value);
+  return {
+    ...rules,
+    configured: rules.mustContain.length > 0 || rules.forbidden.length > 0,
+    updatedAt: row ? row.updated_at.toISOString() : null,
+  };
+}
+
+export async function saveScriptRulesSettings(
+  db: Kysely<Database>,
+  input: ScriptRulesInput,
+): Promise<ScriptRulesSettings> {
+  const value = normalizeScriptRules(input);
+  // 两项都为空等同于未配置，删行避免留下空对象
+  if (!value.mustContain.length && !value.forbidden.length) {
+    await db.deleteFrom('app_settings').where('key', '=', SCRIPT_RULES_KEY).execute();
+    return getScriptRulesSettings(db);
+  }
+  const now = new Date();
+  await db
+    .insertInto('app_settings')
+    .values({ key: SCRIPT_RULES_KEY, value, updated_at: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value, updated_at: now }))
+    .execute();
+  return getScriptRulesSettings(db);
+}
+
+export async function resetScriptRulesSettings(db: Kysely<Database>): Promise<ScriptRulesSettings> {
+  await db.deleteFrom('app_settings').where('key', '=', SCRIPT_RULES_KEY).execute();
+  return getScriptRulesSettings(db);
 }
 
 /* ── P8 交易配置（全局单条） ─────────────────────────────── */
