@@ -1,11 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Card, Empty, Select, Space, Tag, Typography } from 'antd';
-import * as echarts from 'echarts';
+import type { EChartsOption } from 'echarts';
+import * as echarts from 'echarts/core';
+import { HeatmapChart, LineChart } from 'echarts/charts';
+import {
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  VisualMapComponent,
+} from 'echarts/components';
+import { CanvasRenderer } from 'echarts/renderers';
 import { useSearchParams } from 'react-router-dom';
 import type { TrendCaseMeta, TrendPoint } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
+
+// 只注册 /trends 实际用到的图表与组件；全量 echarts 约 1.1MB，按需后大幅缩小
+echarts.use([
+  LineChart,
+  HeatmapChart,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent,
+  VisualMapComponent,
+  CanvasRenderer,
+]);
 
 const DAY_OPTIONS = [7, 30, 90, 180].map((days) => ({
   value: days,
@@ -42,7 +62,7 @@ function escapeHtml(value: string): string {
 }
 
 /** 初始化 / 销毁与 resize 由 hook 统一处理，option 变化只更新配置 */
-function useEchart(option: echarts.EChartsOption, enabled: boolean) {
+function useEchart(option: EChartsOption, enabled: boolean) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
 
@@ -141,7 +161,7 @@ export default function TrendsPage() {
   const [type, setType] = useState<string | undefined>(queryType ?? 'collection-agent');
   const [selectedCase, setSelectedCase] = useState<string | undefined>(queryCase);
 
-  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
+  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 60_000 });
   const trends = useQuery({
     queryKey: ['trends', days, type],
     queryFn: () => api.trends({ days, type }),
@@ -164,7 +184,7 @@ export default function TrendsPage() {
   const points = useMemo(() => trends.data?.points ?? [], [trends.data]);
   const hasData = points.length > 0;
 
-  const overviewOption = useMemo<echarts.EChartsOption>(() => {
+  const overviewOption = useMemo<EChartsOption>(() => {
     const byType = new Map<string, TrendPoint[]>();
     for (const point of points) {
       const list = byType.get(point.type) ?? [];
@@ -210,7 +230,7 @@ export default function TrendsPage() {
   const caseMeta = useMemo(() => caseTrends.data?.cases ?? [], [caseTrends.data]);
   const hasCases = Boolean(suite) && casePoints.length > 0 && caseMeta.length > 0;
 
-  const heatOption = useMemo<echarts.EChartsOption>(() => {
+  const heatOption = useMemo<EChartsOption>(() => {
     const caseIndex = new Map(caseMeta.map((item, index) => [item.id, index]));
     const cells: Array<[number, number, number]> = [];
     casePoints.forEach((point, x) => {
@@ -302,7 +322,7 @@ export default function TrendsPage() {
     [caseMeta, selectedCase],
   );
 
-  const caseOption = useMemo<echarts.EChartsOption>(() => {
+  const caseOption = useMemo<EChartsOption>(() => {
     if (!selectedMeta) return { series: [] };
     const data = casePoints.flatMap((point) => {
       const result = point.results[selectedMeta.id];

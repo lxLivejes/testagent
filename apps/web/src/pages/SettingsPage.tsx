@@ -12,7 +12,11 @@ function JudgePromptPanel() {
   const queryClient = useQueryClient();
   const [form] = Form.useForm<JudgePromptSettingsInput>();
 
-  const settings = useQuery({ queryKey: ['judge-settings'], queryFn: api.judgeSettings });
+  const settings = useQuery({
+    queryKey: ['judge-settings'],
+    queryFn: api.judgeSettings,
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
     if (settings.data) form.setFieldsValue({ systemPrompt: settings.data.systemPrompt });
@@ -90,6 +94,7 @@ function ScriptQueryPanel() {
   const settings = useQuery({
     queryKey: ['script-query-settings'],
     queryFn: api.scriptQuerySettings,
+    staleTime: 60_000,
   });
 
   useEffect(() => {

@@ -359,9 +359,13 @@ export default function RunsPage() {
   const [judgeCaseId, setJudgeCaseId] = useState<string | null>(null);
   const [streamsOpen, setStreamsOpen] = useState(false);
 
-  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
-  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
-  const tagOptions = useQuery({ queryKey: ['case-tags'], queryFn: () => api.caseTags() });
+  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 60_000 });
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 });
+  const tagOptions = useQuery({
+    queryKey: ['case-tags'],
+    queryFn: () => api.caseTags(),
+    staleTime: 60_000,
+  });
   const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
     queryKey: ['runs', page, pageSize, status, typeFilter, seqFilter, tagFilter],
@@ -374,13 +378,22 @@ export default function RunsPage() {
         seq: seqFilter,
         tags: tagFilter.length ? tagFilter.join(',') : undefined,
       }),
-    refetchInterval: 5000,
+    // 只有存在排队/执行中的运行时才轮询；本页全部结束就停
+    refetchInterval: (query) => {
+      const items = query.state.data?.items ?? [];
+      const hasActive = items.some((run) => run.status === 'queued' || run.status === 'running');
+      return hasActive ? 5000 : false;
+    },
   });
   const detail = useQuery({
     queryKey: ['run', selectedId],
     queryFn: () => api.run(selectedId!),
     enabled: Boolean(selectedId),
-    refetchInterval: 5000,
+    // 运行结束后不再轮询详情
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === 'queued' || status === 'running' ? 5000 : false;
+    },
   });
   const analysis = useQuery({
     queryKey: ['run-analysis', selectedId],

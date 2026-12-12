@@ -6,14 +6,16 @@ import {
   MenuUnfoldOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { Button, Layout, Menu, Typography } from 'antd';
-import { useState } from 'react';
+import { Button, Layout, Menu, Spin, Typography } from 'antd';
+import { lazy, Suspense, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import BaselinesPage from './pages/BaselinesPage';
-import CasesPage from './pages/CasesPage';
-import RunsPage from './pages/RunsPage';
-import SettingsPage from './pages/SettingsPage';
-import TrendsPage from './pages/TrendsPage';
+
+// 页面按路由懒加载：ECharts 只被 /trends 使用，不进入首屏 chunk
+const BaselinesPage = lazy(() => import('./pages/BaselinesPage'));
+const CasesPage = lazy(() => import('./pages/CasesPage'));
+const RunsPage = lazy(() => import('./pages/RunsPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const TrendsPage = lazy(() => import('./pages/TrendsPage'));
 
 const { Sider, Header, Content } = Layout;
 
@@ -64,16 +66,24 @@ export default function App() {
           <Typography.Text type="secondary">评测运行、用例与基线管理</Typography.Text>
         </Header>
         <Content style={{ padding: 24 }}>
-          <Routes>
-            <Route path="/" element={<Navigate to="/cases" replace />} />
-            <Route path="/runs" element={<RunsPage />} />
-            <Route path="/trends" element={<TrendsPage />} />
-            <Route path="/cases" element={<CasesPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/agents" element={<Navigate to="/settings" replace />} />
-            <Route path="/baselines" element={<BaselinesPage />} />
-            <Route path="*" element={<Navigate to="/cases" replace />} />
-          </Routes>
+          <Suspense
+            fallback={
+              <div style={{ padding: 48, textAlign: 'center' }}>
+                <Spin />
+              </div>
+            }
+          >
+            <Routes>
+              <Route path="/" element={<Navigate to="/cases" replace />} />
+              <Route path="/runs" element={<RunsPage />} />
+              <Route path="/trends" element={<TrendsPage />} />
+              <Route path="/cases" element={<CasesPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/agents" element={<Navigate to="/settings" replace />} />
+              <Route path="/baselines" element={<BaselinesPage />} />
+              <Route path="*" element={<Navigate to="/cases" replace />} />
+            </Routes>
+          </Suspense>
         </Content>
       </Layout>
     </Layout>

@@ -127,6 +127,8 @@ docker compose up -d --build
 ```
 
 `app` 等待 `db` healthcheck 通过后启动，并在容器内执行迁移；build 阶段生成前端产物，runtime 由 Fastify 托管。
+静态资源经 `@fastify/compress` 输出 brotli/gzip（默认排除 `text/event-stream`），`/assets/*` 带 hash 长缓存 immutable，
+`index.html` no-cache；SPA fallback 只对 `Accept: text/html` 的页面导航生效，缺失静态资源返回 404。
 
 ## 常用脚本
 

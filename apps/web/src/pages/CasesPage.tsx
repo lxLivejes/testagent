@@ -473,10 +473,15 @@ export default function CasesPage() {
   const tagOptions = useQuery({
     queryKey: ['case-tags', suiteFilter],
     queryFn: () => api.caseTags({ suite: suiteFilter }),
+    staleTime: 60_000,
   });
-  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta });
-  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
-  const p8Deal = useQuery({ queryKey: ['p8-deal-settings'], queryFn: api.p8DealSettings });
+  const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 60_000 });
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 });
+  const p8Deal = useQuery({
+    queryKey: ['p8-deal-settings'],
+    queryFn: api.p8DealSettings,
+    staleTime: 60_000,
+  });
 
   const typeBySuite = useMemo(() => {
     const map = new Map<string, RunTypeInfo>();

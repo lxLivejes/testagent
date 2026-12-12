@@ -103,7 +103,11 @@ export default function P8DealPanel() {
   const queryClient = useQueryClient();
   const [form] = Form.useForm<P8DealFormValues>();
 
-  const settings = useQuery({ queryKey: ['p8-deal-settings'], queryFn: api.p8DealSettings });
+  const settings = useQuery({
+    queryKey: ['p8-deal-settings'],
+    queryFn: api.p8DealSettings,
+    staleTime: 60_000,
+  });
 
   useEffect(() => {
     if (settings.data) form.setFieldsValue(configToForm(settings.data.config));

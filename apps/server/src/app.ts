@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import fastifyCompress from '@fastify/compress';
 import fastifyStatic from '@fastify/static';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type { Kysely } from 'kysely';
@@ -52,6 +53,10 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const app = Fastify({ logger: options.logger ?? true });
   app.decorate('db', options.db);
 
+  // 压缩必须在路由注册前挂上，才能包住静态资源与 API JSON；
+  // 默认 compressibleTypes 已排除 text/event-stream，后续接 SSE 不会被缓冲
+  await app.register(fastifyCompress, { encodings: ['br', 'gzip'] });
+
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof ZodError) {
       return reply.code(400).send({
@@ -96,11 +101,43 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
 
   const webDist = options.webDist ? path.resolve(options.webDist) : null;
   if (webDist && fs.existsSync(webDist)) {
-    await app.register(fastifyStatic, { root: webDist, wildcard: false });
+    // 根实例先注册：负责 index.html 等非 hash 文件，并提供 reply.sendFile
+    // cacheControl 关闭后由 setHeaders 写 no-cache（否则会被 send 的 max-age=0 覆盖）
+    await app.register(fastifyStatic, {
+      root: webDist,
+      wildcard: false,
+      globIgnore: ['assets/**'],
+      cacheControl: false,
+      setHeaders(res) {
+        res.setHeader('Cache-Control', 'no-cache');
+      },
+    });
+
+    // 带 hash 的构建产物单独挂 /assets 前缀，长缓存 + immutable
+    const assetsDir = path.join(webDist, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      await app.register(fastifyStatic, {
+        root: assetsDir,
+        prefix: '/assets/',
+        wildcard: false,
+        maxAge: 31536000000,
+        immutable: true,
+        decorateReply: false,
+      });
+    }
   }
 
   app.setNotFoundHandler((request, reply) => {
-    if (webDist && request.method === 'GET' && !request.url.startsWith('/api/')) {
+    const acceptsHtml = request.headers.accept?.includes('text/html') ?? false;
+    // 只对浏览器页面导航回退 index.html：缺失的静态资源（Accept 为 */*）必须 404，
+    // 否则部署窗口内旧页面引用旧 hash 时会拿到 HTML，报 MIME 错误
+    if (
+      webDist &&
+      request.method === 'GET' &&
+      acceptsHtml &&
+      !request.url.startsWith('/api/') &&
+      !request.url.startsWith('/assets/')
+    ) {
       return reply.sendFile('index.html');
     }
     return reply.code(404).send({

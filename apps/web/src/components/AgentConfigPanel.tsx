@@ -94,7 +94,7 @@ export default function AgentConfigPanel() {
   const [envEnabled, setEnvEnabled] = useState(false);
   const agentKind = Form.useWatch('kind', form) ?? 'chat';
 
-  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents });
+  const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 });
 
   // 只有选中 P8（或编辑 P8 Agent）时才拉环境列表，避免每次进配置页都依赖 PI
   const environments = useQuery({

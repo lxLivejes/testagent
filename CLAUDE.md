@@ -226,7 +226,7 @@ apps/web/src/
 - 密钥只通过 `.env` / 环境变量 / 只读挂载传入，不进镜像、不进 git。
 - 日志轮转：`max-size: 5m`、`max-file: 3`；Node 服务设置堆上限；时区统一 `Asia/Shanghai`。
 - DB 端口映射为 `0.0.0.0:35101:5432`（当前为对外暴露，如需仅本机访问改回 `127.0.0.1`），不对外暴露的前提是保持本机绑定；容器访问宿主机加 `host.docker.internal:host-gateway`。
-- 当前单容器由 Fastify 托管 Vite 产物；若拆 nginx：`index.html` no-cache、带 hash 的资源长缓存。
+- 当前单容器由 Fastify 托管 Vite 产物：`@fastify/compress`（br+gzip，默认排除 `text/event-stream`），`/assets/*` 带 hash 长缓存 immutable，`index.html` no-cache，SPA fallback 仅对 `Accept: text/html` 的导航回退（缺失静态资源返回 404）。若拆 nginx：`index.html` no-cache、带 hash 的资源长缓存。
 - nginx → 后端用 keepalive upstream；SSE 关闭 `proxy_buffering` / `proxy_cache`；每个 location 写全 `Host / X-Real-IP / X-Forwarded-For / X-Forwarded-Proto`。
 - 改 `.env` 后：`docker compose up -d --force-recreate <service>`。
 - 发版顺序：备份 → 构建镜像 → 迁移（或启动时 AUTO_MIGRATE）→ 重启 → 验证 `/api/health`、首页、关键接口；回滚切上一版镜像 tag。
