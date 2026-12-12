@@ -40,10 +40,15 @@ const EnvSchema = z.object({
   /** 单次 Agent 响应/评测超时；设置后覆盖 Agent 配置里的 response.timeoutMs */
   AGENT_RESPONSE_TIMEOUT_MS: optionalPositiveInt,
 
-  /** 单个运行内用例的并行度（Promptfoo --max-concurrency，1–20）；1 为串行 */
-  EVAL_CASES_CONCURRENCY: z.preprocess(
+  /** 同时执行的运行数（内存队列并发上限，1–20）；P8 与对话评测共用该上限 */
+  RUNNER_CONCURRENCY: z.preprocess(
     emptyToUndefined,
     z.coerce.number().int().min(1).max(20).default(5),
+  ),
+  /** 单个运行内用例的并行度（Promptfoo --max-concurrency，1–20）；默认 1 即逐条串行 */
+  EVAL_CASES_CONCURRENCY: z.preprocess(
+    emptyToUndefined,
+    z.coerce.number().int().min(1).max(20).default(1),
   ),
   /** 整体评测超时的额外缓冲（毫秒），覆盖 Promptfoo 启动 / 登录等固定开销 */
   EVAL_TIMEOUT_BUFFER_MS: z.preprocess(

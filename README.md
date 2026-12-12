@@ -73,8 +73,9 @@ Agent 单次响应超时默认 3 分钟（Agent 配置 `response.timeoutMs`，�
 `AGENT_RESPONSE_TIMEOUT_MS`（毫秒），优先级：环境变量 → Agent 配置 → 180000；该值只用于 provider 的
 Agent HTTP 请求超时。整体评测超时由 Runner 计算：
 `ceil(用例数 × repeat / EVAL_CASES_CONCURRENCY) × (Agent 超时 + judge 超时) + EVAL_TIMEOUT_BUFFER_MS`，
-并受 `EVAL_MAX_TIMEOUT_MS` 上限约束。`EVAL_CASES_CONCURRENCY` 默认 5（1–20，1 为串行），只作用于对话评测的
-Promptfoo 用例；P8 链路仍逐条串行。并发调高前先确认被测 Agent 与 judge 的限流能力。
+并受 `EVAL_MAX_TIMEOUT_MS` 上限约束。`EVAL_CASES_CONCURRENCY` 默认 1（1–20），即单个运行内用例逐条执行，
+只作用于对话评测的 Promptfoo 用例；P8 运行内部仍逐用例串行。`RUNNER_CONCURRENCY` 控制同时执行的运行数，
+默认 5（1–20），P8 与对话评测共用该上限；并发调高前先确认被测 Agent、judge 与 PI / 被测库的承载能力。
 
 AG-UI 与对话 SSE provider 共用 `providers/judge.js` 的 LLM judge，优先直连 OpenAI 兼容接口：配置 `JUDGE_API_BASE_URL`、`JUDGE_API_KEY`、
 `JUDGE_MODEL`（可选 `JUDGE_TIMEOUT_MS`，默认 120s），请求 `POST {base}/chat/completions`，返回

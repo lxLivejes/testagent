@@ -53,7 +53,8 @@ class Runner {
   private db: Kysely<Database> | null = null;
   private logger: FastifyBaseLogger | null = null;
   private queue: string[] = [];
-  private active: string | null = null;
+  /** 正在执行的运行；上限由 RUNNER_CONCURRENCY 控制，单运行内用例并行度另见 EVAL_CASES_CONCURRENCY */
+  private active = new Set<string>();
   private stopped = false;
 
   start(db: Kysely<Database>, logger?: FastifyBaseLogger): void {
@@ -68,24 +69,30 @@ class Runner {
   }
 
   submit(id: string): void {
+    // 同一运行只排一次；重复提交（如前端重试）不应占用两个并发槽
+    if (this.queue.includes(id) || this.active.has(id)) return;
     this.queue.push(id);
     void this.pump();
   }
 
   private async pump(): Promise<void> {
-    if (this.stopped || this.active || !this.db) return;
-    const id = this.queue.shift();
-    if (!id) return;
+    if (this.stopped || !this.db) return;
+    // 填满并发槽：每个运行独立执行，单个运行失败不影响其他运行
+    while (!this.stopped && this.active.size < env.RUNNER_CONCURRENCY) {
+      const id = this.queue.shift();
+      if (!id) return;
+      if (this.active.has(id)) continue;
 
-    this.active = id;
-    try {
-      await this.execute(id);
-    } catch (err) {
-      // execute 内部已落库失败状态；这里兜底避免队列停摆
-      this.logger?.error({ err, runId: id }, '[runner] 运行执行崩溃');
-    } finally {
-      this.active = null;
-      if (!this.stopped) void this.pump();
+      this.active.add(id);
+      void this.execute(id)
+        .catch((err) => {
+          // execute 内部已落库失败状态；这里兜底避免槽位泄漏与队列停摆
+          this.logger?.error({ err, runId: id }, '[runner] 运行执行崩溃');
+        })
+        .finally(() => {
+          this.active.delete(id);
+          if (!this.stopped) void this.pump();
+        });
     }
   }
 

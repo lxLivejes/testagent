@@ -412,6 +412,28 @@ describe('Promptfoo Runner', () => {
     expect(status).toBe('cancelled');
   });
 
+  it('运行级并发：同时执行多个运行，超过 RUNNER_CONCURRENCY 的运行排队等待', async () => {
+    process.env.FAKE_PROMPTFOO_STUB = '1';
+    const { db, store } = makeStore();
+    runner.start(db, undefined);
+    const ids = ['run-c1', 'run-c2', 'run-c3', 'run-c4', 'run-c5', 'run-c6'];
+    store.runs.push(...ids.map((id) => makeRunRow(id)));
+    for (const id of ids) runner.submit(id);
+
+    // 默认 RUNNER_CONCURRENCY=5：前 5 个进入 running，第 6 个保持排队
+    await waitFor(() => store.runs.filter((run) => run.status === 'running').length === 5, 4000);
+    expect(store.runs.filter((run) => run.status === 'running').length).toBe(5);
+    expect(store.runs.find((run) => run.id === 'run-c6')?.status).toBe('queued');
+
+    // 取消前 5 个释放槽位，第 6 个应自动开始
+    for (const run of store.runs) {
+      if (run.status === 'running') run.status = 'cancelled';
+    }
+    await waitFor(() => store.runs.find((run) => run.id === 'run-c6')?.status === 'running', 5000);
+    expect(store.runs.find((run) => run.id === 'run-c6')?.status).toBe('running');
+    store.runs.find((run) => run.id === 'run-c6')!.status = 'cancelled';
+  });
+
   it('超时：按 Agent timeoutMs 终止，状态为 failed 且错误说明超时', async () => {
     process.env.FAKE_PROMPTFOO_STUB = '1';
     // 整体超时 = 批次 × (Agent 超时 + judge 超时) + 缓冲；测试里把后两者压小，避免等真实默认值
