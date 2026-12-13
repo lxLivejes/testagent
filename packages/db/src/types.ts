@@ -26,6 +26,8 @@ export interface RunsTable {
   executor: string | null;
   /** P8 运行时传给 PI 的 operator（报告归属与团队作用域） */
   operator: string | null;
+  /** 运行级人工标记：candidate / pending，null 表示未标记 */
+  mark: string | null;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
   started_at: Generated<Date | null>;

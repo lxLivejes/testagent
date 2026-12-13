@@ -25,6 +25,7 @@ import type {
   ScriptQuerySettingsInput,
   ScriptRulesInput,
   ScriptRulesSettings,
+  SetRunMarkInput,
   SetRunVerdictInput,
   TrendCasesResponse,
   TrendResponse,
@@ -83,6 +84,7 @@ export const api = {
       status?: string;
       seq?: number;
       tags?: string;
+      mark?: string;
     } = {},
   ) => {
     const query = new URLSearchParams();
@@ -92,6 +94,7 @@ export const api = {
     if (params.status) query.set('status', params.status);
     if (params.seq) query.set('seq', String(params.seq));
     if (params.tags) query.set('tags', params.tags);
+    if (params.mark) query.set('mark', params.mark);
     return request<Paginated<Run>>(`/api/runs?${query.toString()}`);
   },
   run: (id: string) => request<Run>(`/api/runs/${encodeURIComponent(id)}`),
@@ -104,6 +107,11 @@ export const api = {
   runResult: (id: string) => request<P8RunResultView>(`/api/runs/${encodeURIComponent(id)}/result`),
   setRunVerdict: (id: string, input: SetRunVerdictInput) =>
     request<SetRunVerdictInput>(`/api/runs/${encodeURIComponent(id)}/verdicts`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  setRunMark: (id: string, input: SetRunMarkInput) =>
+    request<Run>(`/api/runs/${encodeURIComponent(id)}/mark`, {
       method: 'PUT',
       body: JSON.stringify(input),
     }),

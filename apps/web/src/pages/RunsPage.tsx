@@ -27,6 +27,7 @@ import type {
   RunAnalysisAttempt,
   RunAnalysisCase,
   RunCaseVerdict,
+  RunMark,
 } from '@testagent/shared';
 import { formatRunNumber } from '@testagent/shared';
 import { api } from '../api';
@@ -51,6 +52,17 @@ function statusLabel(status: string): string {
 function statusColor(status: string): string {
   return statusMeta[status]?.color ?? 'default';
 }
+
+/** 运行级人工标记的中文展示与颜色；接口/数据库仍使用英文值 */
+const markMeta: Record<RunMark, { label: string; color: string }> = {
+  candidate: { label: '候选', color: 'blue' },
+  pending: { label: '待定', color: 'gold' },
+};
+
+const markOptions = (Object.keys(markMeta) as RunMark[]).map((value) => ({
+  value,
+  label: markMeta[value].label,
+}));
 
 /** 编号输入归一化：接受 RUN0000001 / run1 / 1，返回正整数序号；非法返回 undefined */
 function parseRunSeq(input: string): number | undefined {
@@ -353,6 +365,7 @@ export default function RunsPage() {
   const [seqFilter, setSeqFilter] = useState<number | undefined>();
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
   const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [markFilter, setMarkFilter] = useState<RunMark | undefined>();
   const [createOpen, setCreateOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
@@ -368,7 +381,7 @@ export default function RunsPage() {
   });
   const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
-    queryKey: ['runs', page, pageSize, status, typeFilter, seqFilter, tagFilter],
+    queryKey: ['runs', page, pageSize, status, typeFilter, seqFilter, tagFilter, markFilter],
     queryFn: () =>
       api.runs({
         page,
@@ -377,6 +390,7 @@ export default function RunsPage() {
         type: typeFilter,
         seq: seqFilter,
         tags: tagFilter.length ? tagFilter.join(',') : undefined,
+        mark: markFilter,
       }),
     // 只有存在排队/执行中的运行时才轮询；本页全部结束就停
     refetchInterval: (query) => {
@@ -470,6 +484,17 @@ export default function RunsPage() {
     onError: (error: Error) => message.error('保存判定失败：' + error.message),
   });
 
+  const setMark = useMutation({
+    mutationFn: (input: { id: string; mark: RunMark | null }) =>
+      api.setRunMark(input.id, { mark: input.mark }),
+    onSuccess: () => {
+      message.success('已更新标记');
+      void queryClient.invalidateQueries({ queryKey: ['runs'] });
+      void queryClient.invalidateQueries({ queryKey: ['run', selectedId] });
+    },
+    onError: (error: Error) => message.error('更新标记失败：' + error.message),
+  });
+
   const columns: TableProps<Run>['columns'] = [
     {
       title: '编号',
@@ -504,6 +529,25 @@ export default function RunsPage() {
       title: '状态',
       dataIndex: 'status',
       render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
+    },
+    {
+      title: '标记',
+      dataIndex: 'mark',
+      width: 110,
+      render: (value: Run['mark'], row: Run) => (
+        <Select<RunMark>
+          size="small"
+          variant="borderless"
+          allowClear
+          placeholder="无标记"
+          style={{ width: 96 }}
+          value={value ?? undefined}
+          onChange={(next: RunMark | undefined) =>
+            setMark.mutate({ id: row.id, mark: next ?? null })
+          }
+          options={markOptions}
+        />
+      ),
     },
     {
       title: '通过/失败',
@@ -560,24 +604,6 @@ export default function RunsPage() {
       width: 72,
       render: (_value: unknown, row: AnalysisRow) =>
         row.kind === 'attempt' ? `第 ${row.attempt.index + 1} 次` : `${row.caseItem.runs} 次`,
-    },
-    {
-      title: '结果',
-      width: 76,
-      render: (_value: unknown, row: AnalysisRow) => {
-        if (row.kind === 'attempt') {
-          return row.attempt.success ? (
-            <Tag color="success">通过</Tag>
-          ) : row.attempt.error ? (
-            <Tag color="warning">错误</Tag>
-          ) : (
-            <Tag color="error">失败</Tag>
-          );
-        }
-        // 单次执行时 passK 等价于本次通过/失败；执行错误单独标出来
-        if (row.caseItem.errors > 0) return <Tag color="warning">错误</Tag>;
-        return row.caseItem.passK ? <Tag color="success">通过</Tag> : <Tag color="error">失败</Tag>;
-      },
     },
     {
       title: '分数',
@@ -827,6 +853,17 @@ export default function RunsPage() {
           />
           <Select
             allowClear
+            placeholder="按标记筛选"
+            style={{ width: 140 }}
+            value={markFilter}
+            onChange={(value: RunMark | undefined) => {
+              setMarkFilter(value);
+              setPage(1);
+            }}
+            options={markOptions}
+          />
+          <Select
+            allowClear
             placeholder="按状态筛选"
             style={{ width: 150 }}
             value={status}
@@ -951,6 +988,16 @@ export default function RunsPage() {
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             <Space wrap>
               <Tag color={statusColor(detail.data.status)}>{statusLabel(detail.data.status)}</Tag>
+              <Select<RunMark>
+                allowClear
+                placeholder="无标记"
+                style={{ width: 110 }}
+                value={detail.data.mark ?? undefined}
+                onChange={(next: RunMark | undefined) =>
+                  setMark.mutate({ id: detail.data!.id, mark: next ?? null })
+                }
+                options={markOptions}
+              />
               <span>{typeLabelById.get(detail.data.type) ?? detail.data.type}</span>
               <span>创建于 {new Date(detail.data.createdAt).toLocaleString('zh-CN')}</span>
             </Space>

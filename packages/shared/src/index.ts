@@ -348,6 +348,10 @@ export type RunStatus = z.infer<typeof RunStatusSchema>;
 export const RunCaseVerdictSchema = z.enum(['pass', 'fail']);
 export type RunCaseVerdict = z.infer<typeof RunCaseVerdictSchema>;
 
+/** 运行级人工标记：作用在整次执行上，与逐用例判定无关；null 表示未标记 */
+export const RunMarkSchema = z.enum(['candidate', 'pending']);
+export type RunMark = z.infer<typeof RunMarkSchema>;
+
 export const VerdictSummarySchema = z.object({
   total: z.number(),
   judged: z.number(),
@@ -367,6 +371,8 @@ export const RunSchema = z.object({
   /** P8 运行时传给 PI 的 operator */
   operator: z.string().nullable(),
   status: RunStatusSchema,
+  /** 运行级人工标记；null 表示未标记 */
+  mark: RunMarkSchema.nullable(),
   note: z.string(),
   agentId: z.string().nullable(),
   repeat: z.number().int().positive(),
@@ -423,6 +429,13 @@ export const SetRunVerdictInputSchema = z.object({
 });
 
 export type SetRunVerdictInput = z.infer<typeof SetRunVerdictInputSchema>;
+
+export const SetRunMarkInputSchema = z.object({
+  /** null 表示清除标记 */
+  mark: RunMarkSchema.nullable(),
+});
+
+export type SetRunMarkInput = z.infer<typeof SetRunMarkInputSchema>;
 
 export interface Paginated<T> {
   items: T[];

@@ -20,6 +20,8 @@ export interface RunRowLike {
   engine: string | null;
   executor?: string | null;
   operator?: string | null;
+  /** 运行级人工标记：candidate / pending；旧测试数据可省略 */
+  mark?: string | null;
   analysis?: unknown;
   summary: unknown;
   error: string | null;
@@ -149,6 +151,7 @@ class RecordingRunDriver implements Driver {
         engine: null,
         executor: (values.get('executor') as string | null) ?? null,
         operator: (values.get('operator') as string | null) ?? null,
+        mark: (values.get('mark') as string | null) ?? null,
         analysis: null,
         summary: null,
         error: null,
@@ -206,6 +209,10 @@ class RecordingRunDriver implements Driver {
       const seqIdx = paramIndex(compiled.sql, 'seq');
       if (seqIdx >= 0) {
         rows = rows.filter((row) => row.seq === Number(compiled.parameters[seqIdx]));
+      }
+      const markIdx = paramIndex(compiled.sql, 'mark');
+      if (markIdx >= 0) {
+        rows = rows.filter((row) => row.mark === String(compiled.parameters[markIdx]));
       }
       // 标签筛选：本次涉及用例中任意一个带所选标签，与 JSONB ?| 语义一致
       if (compiled.sql.includes('?|')) {

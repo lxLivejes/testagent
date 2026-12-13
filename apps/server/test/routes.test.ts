@@ -257,6 +257,70 @@ describe('运行接口契约（fake db）', () => {
     expect(invalid.json().error).toBe('VALIDATION_ERROR');
   });
 
+  it('运行可设置、清除标记并按标记筛选，非法标记返回 400', async () => {
+    const now = new Date();
+    store.runs.push({
+      id: 'run-mark',
+      seq: 9100,
+      type: 'filter-suite',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: [],
+      engine: 'promptfoo',
+      executor: 'promptfoo',
+      operator: null,
+      mark: null,
+      summary: null,
+      error: null,
+      created_at: now,
+      updated_at: now,
+      started_at: null,
+      finished_at: null,
+    });
+
+    const set = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-mark/mark',
+      payload: { mark: 'candidate' },
+    });
+    expect(set.statusCode).toBe(200);
+    expect(set.json().data.mark).toBe('candidate');
+    expect(store.runs.find((row) => row.id === 'run-mark')?.mark).toBe('candidate');
+
+    const byMark = await app.inject({ method: 'GET', url: '/api/runs?mark=candidate' });
+    expect(byMark.statusCode).toBe(200);
+    const ids = byMark.json().data.items.map((item: { id: string }) => item.id);
+    expect(ids).toContain('run-mark');
+    // 未标记的运行不应命中
+    expect(ids.every((id: string) => id === 'run-mark')).toBe(true);
+
+    const invalid = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-mark/mark',
+      payload: { mark: 'other' },
+    });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.json().error).toBe('VALIDATION_ERROR');
+
+    const missing = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/not-exist/mark',
+      payload: { mark: 'pending' },
+    });
+    expect(missing.statusCode).toBe(404);
+
+    const clear = await app.inject({
+      method: 'PUT',
+      url: '/api/runs/run-mark/mark',
+      payload: { mark: null },
+    });
+    expect(clear.statusCode).toBe(200);
+    expect(clear.json().data.mark).toBeNull();
+  });
+
   it('新建用例不传编号时自动生成 TC-000001 并递增', async () => {
     const first = await app.inject({
       method: 'POST',

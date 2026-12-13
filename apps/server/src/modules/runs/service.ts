@@ -6,6 +6,7 @@ import type {
   Run,
   RunCaseVerdict,
   RunComparison,
+  RunMark,
   RunStreamItem,
   RunStreamsResponse,
   SetRunVerdictInput,
@@ -26,6 +27,8 @@ export interface RunListQuery extends PaginationQuery {
   seq?: number;
   /** 逗号分隔的标签；命中任一标签即返回该运行涉及的用例 */
   tags?: string;
+  /** 运行级人工标记；未传表示不按标记过滤 */
+  mark?: RunMark;
 }
 
 export interface RunCreateInput {
@@ -50,6 +53,7 @@ export function toRun(
     executor: row.executor ?? null,
     operator: row.operator ?? null,
     status: row.status as Run['status'],
+    mark: (row.mark as RunMark | null) ?? null,
     note: row.note,
     agentId: row.agent_id,
     repeat: row.repeat,
@@ -168,6 +172,7 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
   if (query.type) base = base.where('type', '=', query.type);
   if (query.status) base = base.where('status', '=', query.status);
   if (query.seq) base = base.where('seq', '=', query.seq);
+  if (query.mark) base = base.where('mark', '=', query.mark);
 
   // 运行不存标签快照：按「本次涉及用例中任意一个带所选标签」过滤，与列表展示同源。
   // 子查询走 idx_cases_record_tags 的 GIN 索引；case_ids 为空的历史/整批运行不会命中。
@@ -264,6 +269,22 @@ export async function setRunVerdict(
       }),
     )
     .execute();
+}
+
+/** 设置或清除一次运行的人工标记；返回更新后的运行视图，供前端直接刷新 */
+export async function setRunMark(
+  db: Kysely<Database>,
+  runId: string,
+  mark: RunMark | null,
+): Promise<Run> {
+  const row = await db
+    .updateTable('runs')
+    .set({ mark, updated_at: new Date() })
+    .where('id', '=', runId)
+    .returningAll()
+    .executeTakeFirst();
+  if (!row) throw notFound('运行不存在');
+  return getRunView(db, row.id);
 }
 
 export async function createRun(

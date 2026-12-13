@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { CreateRunInputSchema, SetRunVerdictInputSchema } from '@testagent/shared';
+import {
+  CreateRunInputSchema,
+  RunMarkSchema,
+  SetRunMarkInputSchema,
+  SetRunVerdictInputSchema,
+} from '@testagent/shared';
 import type { AgentConfig } from '@testagent/shared';
 import { PaginationQuerySchema } from '../../common/pagination.js';
 import { env } from '../../env.js';
@@ -21,6 +26,7 @@ import {
   getRunView,
   listRuns,
   setRunVerdict,
+  setRunMark,
   toRun,
   type RunCreateInput,
 } from './service.js';
@@ -37,6 +43,8 @@ const ListQuerySchema = PaginationQuerySchema.extend({
     .max(500)
     .optional()
     .transform((value) => value || undefined),
+  // 下拉清空时前端可能传空串，归一化为 undefined
+  mark: z.preprocess((value) => (value === '' ? undefined : value), RunMarkSchema.optional()),
 });
 
 const ParamsSchema = z.object({ id: z.string().min(1) });
@@ -119,6 +127,12 @@ export function registerRunRoutes(app: FastifyInstance): void {
     const input = SetRunVerdictInputSchema.parse(request.body);
     await setRunVerdict(app.db, id, input);
     return ok(input);
+  });
+
+  app.put('/api/runs/:id/mark', async (request) => {
+    const { id } = ParamsSchema.parse(request.params);
+    const input = SetRunMarkInputSchema.parse(request.body);
+    return ok(await setRunMark(app.db, id, input.mark));
   });
 
   app.post('/api/runs/:id/cancel', async (request) => {
