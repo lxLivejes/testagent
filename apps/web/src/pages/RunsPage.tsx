@@ -4,6 +4,7 @@ import {
   App as AntdApp,
   Button,
   Drawer,
+  Dropdown,
   Form,
   Input,
   InputNumber,
@@ -531,25 +532,6 @@ export default function RunsPage() {
       render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
     },
     {
-      title: '标记',
-      dataIndex: 'mark',
-      width: 110,
-      render: (value: Run['mark'], row: Run) => (
-        <Select<RunMark>
-          size="small"
-          variant="borderless"
-          allowClear
-          placeholder="无标记"
-          style={{ width: 96 }}
-          value={value ?? undefined}
-          onChange={(next: RunMark | undefined) =>
-            setMark.mutate({ id: row.id, mark: next ?? null })
-          }
-          options={markOptions}
-        />
-      ),
-    },
-    {
       title: '通过/失败',
       dataIndex: 'verdictSummary',
       render: (_value: Run['verdictSummary'], row: Run) => {
@@ -572,6 +554,43 @@ export default function RunsPage() {
       title: '创建时间',
       dataIndex: 'createdAt',
       render: (value: string) => new Date(value).toLocaleString('zh-CN'),
+    },
+    {
+      title: '操作',
+      width: 180,
+      render: (_value: unknown, row: Run) => (
+        <Space size={4} wrap>
+          {row.mark ? <Tag color={markMeta[row.mark].color}>{markMeta[row.mark].label}</Tag> : null}
+          <Dropdown
+            trigger={['click']}
+            menu={{
+              items: [
+                { key: 'candidate', label: '候选' },
+                { key: 'pending', label: '待定' },
+                { type: 'divider' },
+                { key: 'clear', label: '清除标记', disabled: !row.mark },
+              ],
+              onClick: ({ key }) =>
+                setMark.mutate({
+                  id: row.id,
+                  mark: key === 'clear' ? null : (key as RunMark),
+                }),
+            }}
+          >
+            <Button type="link" size="small" style={{ paddingInline: 4 }}>
+              标记
+            </Button>
+          </Dropdown>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 4 }}
+            onClick={() => setSelectedId(row.id)}
+          >
+            详情
+          </Button>
+        </Space>
+      ),
     },
   ];
 
