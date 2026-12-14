@@ -545,6 +545,8 @@ export default function RunsPage() {
     {
       title: '状态',
       dataIndex: 'status',
+      // 最长状态文案 4 个字（等待执行 / 执行完成 / 执行失败 / 执行异常），按 4 字收窄列宽
+      width: 96,
       render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
     },
     {
@@ -572,7 +574,6 @@ export default function RunsPage() {
         );
       },
     },
-    { title: '备注', dataIndex: 'note', ellipsis: true },
     {
       title: '创建时间',
       dataIndex: 'createdAt',
