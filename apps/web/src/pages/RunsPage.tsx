@@ -214,7 +214,7 @@ const p8StatusMeta: Record<P8CaseStatus, { label: string; color: string }> = {
 /** P8 专有明细：PI 四态、埋数、检查点、报告与话术轮询记录 */
 function P8ResultPanel({ result }: { result: P8RunResultView }) {
   const columns: TableProps<P8RunResultView['results'][number]>['columns'] = [
-    { title: '用例', dataIndex: 'caseId', width: 140, ellipsis: true },
+    { title: '用例编号', dataIndex: 'caseId', width: 140, ellipsis: true },
     { title: '客户编号', dataIndex: 'custId', width: 120, ellipsis: true },
     { title: '交易码', dataIndex: 'txCode', width: 100, ellipsis: true },
     {
@@ -724,7 +724,7 @@ export default function RunsPage() {
   ];
 
   const diffColumns: TableProps<BaselineDiff>['columns'] = [
-    { title: '用例', dataIndex: 'id', ellipsis: true },
+    { title: '用例编号', dataIndex: 'id', ellipsis: true },
     {
       title: '状态',
       dataIndex: 'status',
