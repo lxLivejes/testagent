@@ -410,6 +410,11 @@ export default function RunsPage() {
       return status === 'queued' || status === 'running' ? 5000 : false;
     },
   });
+  // 列表不再展示输入，改在详情标题下方汇总；与列表原口径一致（按用例顺序、去空、顿号连接）
+  const detailInputs = (detail.data?.caseItems ?? [])
+    .map((item) => item.input)
+    .filter(Boolean)
+    .join('、');
   const analysis = useQuery({
     queryKey: ['run-analysis', selectedId],
     queryFn: () => api.runAnalysis(selectedId!),
@@ -520,21 +525,6 @@ export default function RunsPage() {
           .map((item) => item.title)
           .filter(Boolean)
           .join('、') || '-',
-    },
-    {
-      title: '输入',
-      width: 200,
-      ellipsis: true,
-      render: (_value: unknown, row: Run) =>
-        row.caseItems
-          .map((item) => item.input)
-          .filter(Boolean)
-          .join('、') || '-',
-    },
-    {
-      title: '类型',
-      dataIndex: 'type',
-      render: (value: string) => typeLabelById.get(value) ?? value,
     },
     {
       title: '标签',
@@ -1039,6 +1029,14 @@ export default function RunsPage() {
           <Spin />
         ) : (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
+            {detailInputs ? (
+              <Typography.Text
+                type="secondary"
+                style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}
+              >
+                输入：{detailInputs}
+              </Typography.Text>
+            ) : null}
             <Space wrap>
               <Tag color={statusColor(detail.data.status)}>{statusLabel(detail.data.status)}</Tag>
               <Select<RunMark>
