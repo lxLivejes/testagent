@@ -220,8 +220,6 @@ function analysisRow(
     tags: record.tags?.length ? record.tags : [caseSetId],
     severity: record.severity,
     suite: caseSetId,
-    // 运行详情按用例名称展示；P8 没有 query，输入取 vars.cust_id（客户编号）
-    ...(record.name ? { title: record.name } : {}),
   };
 
   return {

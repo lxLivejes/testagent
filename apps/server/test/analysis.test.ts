@@ -13,12 +13,6 @@ interface RowOptions {
   expectedScript?: string;
   output?: string;
   providerErrors?: string[];
-  /** 用例名称：写入 metadata.title */
-  title?: string;
-  /** 对话用例输入：写入 vars.query */
-  query?: string;
-  /** P8 客户编号：写入 vars.cust_id */
-  custId?: string;
 }
 
 function makeRow(options: RowOptions): Record<string, unknown> {
@@ -39,13 +33,8 @@ function makeRow(options: RowOptions): Record<string, unknown> {
         suite: 'collection-agent',
         tags: ['collection-agent', 'fraud'],
         severity: options.severity ?? 'P0',
-        ...(options.title ? { title: options.title } : {}),
       },
-      vars: {
-        ...(options.expectedScript ? { expected_script: options.expectedScript } : {}),
-        ...(options.query ? { query: options.query } : {}),
-        ...(options.custId ? { cust_id: options.custId } : {}),
-      },
+      vars: options.expectedScript ? { expected_script: options.expectedScript } : {},
     },
     response: {
       output: options.output ?? '话术正文',
@@ -270,23 +259,6 @@ describe('Promptfoo 结果评分分析', () => {
     expect(caseItem.attempts[1]?.reasons).toContain('facts 缺：逾期天数');
     // 用例级仍是两次平均 (1+0)/2，逐次明细不能反过来覆盖它
     expect(caseItem.metrics.facts).toBe(0.5);
-  });
-
-  it('提取用例名称与输入：对话取 title / query，P8 取 title / cust_id', () => {
-    const chat = analyzePromptfooResult(
-      wrap([makeRow({ id: 'col-1', title: '套贷骗贷·电话', query: '给客户 C1020 推荐话术' })]),
-      'collection-agent',
-    );
-    expect(chat.cases[0]).toMatchObject({
-      title: '套贷骗贷·电话',
-      input: '给客户 C1020 推荐话术',
-    });
-
-    const p8 = analyzePromptfooResult(
-      wrap([makeRow({ id: 'p8-1', title: '验证话术A', custId: 'C1020' })]),
-      'p8-suite',
-    );
-    expect(p8.cases[0]).toMatchObject({ title: '验证话术A', input: 'C1020' });
   });
 
   it('未在权重表中配置的 suite 使用默认对话权重', () => {

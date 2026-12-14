@@ -93,10 +93,6 @@ interface CaseMeta {
   suite: string;
   caseHash: string;
   vars: Json;
-  /** 用例名称：对话用例取 metadata.title，P8 取 metadata.title（用例名） */
-  title: string;
-  /** 用例输入：对话用例取 vars.query，P8 取 vars.cust_id（客户编号） */
-  input: string;
 }
 
 function caseMeta(row: Json): CaseMeta {
@@ -114,8 +110,6 @@ function caseMeta(row: Json): CaseMeta {
     suite: text(meta.suite),
     caseHash: text(meta.caseHash),
     vars,
-    title: text(meta.title).trim(),
-    input: text(vars.query).trim() || text(vars.cust_id).trim(),
   };
 }
 
@@ -160,8 +154,6 @@ interface GroupItem {
   severity: string;
   suite: string;
   caseHash: string;
-  title: string;
-  input: string;
   expectedScript: string | null;
   actualScripts: string[];
   attempts: AttemptItem[];
@@ -196,10 +188,6 @@ export interface AnalysisCase {
   severity: string;
   suite: string;
   caseHash: string;
-  /** 用例名称；结果未记录且用例库查不到时为 null */
-  title: string | null;
-  /** 用例输入（对话 query / P8 客户编号）；结果未记录且用例库查不到时为 null */
-  input: string | null;
   expectedScript: string | null;
   actualScripts: string[];
   attempts: AnalysisAttempt[];
@@ -317,9 +305,6 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
       groups.set(meta.id, item);
     }
     if (!item.expectedScript && expectedScript) item.expectedScript = expectedScript;
-    // 同一用例多次执行时以首个非空值为准，避免个别轮次缺 metadata 导致名称/输入丢失
-    if (!item.title && meta.title) item.title = meta.title;
-    if (!item.input && meta.input) item.input = meta.input;
 
     const latency = Number(row.latencyMs);
     const errorRow = isErrorRow(row);
@@ -408,8 +393,6 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     severity: item.severity,
     suite: item.suite,
     caseHash: item.caseHash,
-    title: item.title || null,
-    input: item.input || null,
     expectedScript: item.expectedScript,
     actualScripts: item.actualScripts,
     attempts: item.attempts.map((attempt) => ({

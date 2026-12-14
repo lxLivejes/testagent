@@ -305,7 +305,7 @@ return {
 
 interface RenderedTest {
   description: string;
-  metadata: { id: string; suite: string; tags: string[]; severity?: string; title?: string };
+  metadata: { id: string; suite: string; tags: string[]; severity?: string };
   vars: Record<string, unknown>;
   asserts: AssertSpec[];
 }
@@ -327,8 +327,6 @@ function buildChatTest(c: CaseRecord, suite: string): RenderedTest {
       suite,
       tags: listOf(record.tags),
       severity: String(record.severity ?? '') || undefined,
-      // 运行详情按用例名称展示；连同 query 一起落进结果，历史运行不再依赖用例库回查
-      title: String(record.title ?? '') || undefined,
     },
     // expected_script 既供 provider 的 LLM judge 当参考，也用于结果页「预期 vs 实际」对比
     vars: { query, expected_script: String(record.expected_script ?? '') },
@@ -353,12 +351,11 @@ ${a.value
   const severity = test.metadata.severity
     ? `\n      severity: ${JSON.stringify(test.metadata.severity)}`
     : '';
-  const title = test.metadata.title ? `\n      title: ${JSON.stringify(test.metadata.title)}` : '';
 
   return `  - description: ${JSON.stringify(test.description)}
     metadata:
       id: ${JSON.stringify(test.metadata.id)}
-      suite: ${JSON.stringify(test.metadata.suite)}${severity}${title}
+      suite: ${JSON.stringify(test.metadata.suite)}${severity}
       tags: ${JSON.stringify(test.metadata.tags)}
     vars:
 ${vars}

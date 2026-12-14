@@ -214,7 +214,7 @@ const p8StatusMeta: Record<P8CaseStatus, { label: string; color: string }> = {
 /** P8 专有明细：PI 四态、埋数、检查点、报告与话术轮询记录 */
 function P8ResultPanel({ result }: { result: P8RunResultView }) {
   const columns: TableProps<P8RunResultView['results'][number]>['columns'] = [
-    { title: '用例编号', dataIndex: 'caseId', width: 140, ellipsis: true },
+    { title: '用例', dataIndex: 'caseId', width: 140, ellipsis: true },
     { title: '客户编号', dataIndex: 'custId', width: 120, ellipsis: true },
     { title: '交易码', dataIndex: 'txCode', width: 100, ellipsis: true },
     {
@@ -640,22 +640,10 @@ export default function RunsPage() {
 
   const analysisColumns: TableProps<AnalysisRow>['columns'] = [
     {
-      title: '用例编号',
-      width: 120,
+      title: '用例',
+      width: 180,
       ellipsis: true,
       render: (_value: unknown, row: AnalysisRow) => row.caseItem.id,
-    },
-    {
-      title: '用例名称',
-      width: 200,
-      ellipsis: true,
-      render: (_value: unknown, row: AnalysisRow) => row.caseItem.title ?? '-',
-    },
-    {
-      title: '输入',
-      width: 220,
-      ellipsis: true,
-      render: (_value: unknown, row: AnalysisRow) => row.caseItem.input ?? '-',
     },
     {
       title: '级别',
@@ -750,7 +738,7 @@ export default function RunsPage() {
   ];
 
   const diffColumns: TableProps<BaselineDiff>['columns'] = [
-    { title: '用例编号', dataIndex: 'id', ellipsis: true },
+    { title: '用例', dataIndex: 'id', ellipsis: true },
     {
       title: '状态',
       dataIndex: 'status',
@@ -1125,8 +1113,6 @@ export default function RunsPage() {
                   columns={analysisColumns}
                   dataSource={analysisRows}
                   pagination={false}
-                  // 用例编号 / 名称 / 输入 拆开后列宽超过抽屉，横向滚动放在表格内部
-                  scroll={{ x: 1330 }}
                   expandable={{
                     // 维度明细跟随行：单次执行看用例维度，多次执行看该次的维度
                     expandedRowRender: (row) => {
