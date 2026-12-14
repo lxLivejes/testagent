@@ -614,10 +614,22 @@ export default function RunsPage() {
 
   const analysisColumns: TableProps<AnalysisRow>['columns'] = [
     {
-      title: '用例',
-      width: 180,
+      title: '用例编号',
+      width: 120,
       ellipsis: true,
       render: (_value: unknown, row: AnalysisRow) => row.caseItem.id,
+    },
+    {
+      title: '用例名称',
+      width: 200,
+      ellipsis: true,
+      render: (_value: unknown, row: AnalysisRow) => row.caseItem.title ?? '-',
+    },
+    {
+      title: '输入',
+      width: 220,
+      ellipsis: true,
+      render: (_value: unknown, row: AnalysisRow) => row.caseItem.input ?? '-',
     },
     {
       title: '级别',
@@ -1085,6 +1097,8 @@ export default function RunsPage() {
                   columns={analysisColumns}
                   dataSource={analysisRows}
                   pagination={false}
+                  // 用例编号 / 名称 / 输入 拆开后列宽超过抽屉，横向滚动放在表格内部
+                  scroll={{ x: 1330 }}
                   expandable={{
                     // 维度明细跟随行：单次执行看用例维度，多次执行看该次的维度
                     expandedRowRender: (row) => {

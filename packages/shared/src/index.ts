@@ -536,6 +536,10 @@ export interface RunAnalysisCase {
   description: string;
   tags: string[];
   severity: string;
+  /** 用例名称（对话 title / P8 name）；结果未记录且用例已删除时为 null */
+  title: string | null;
+  /** 用例输入（对话 query / P8 客户编号）；结果未记录且用例已删除时为 null */
+  input: string | null;
   /** 用例配置的预期生成话术（催收 suite 才有） */
   expectedScript: string | null;
   /** 每次运行提取的实际生成话术，按运行顺序 */

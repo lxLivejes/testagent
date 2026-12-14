@@ -815,18 +815,28 @@ export default function CasesPage() {
       ),
     },
     {
-      title: '标题 / 输入',
+      title: '用例编号',
+      dataIndex: 'id',
+      width: 120,
+      ellipsis: true,
+    },
+    {
+      title: '用例名称',
       ellipsis: true,
       render: (_, row) => {
-        if (typeBySuite.get(row.suite)?.kind === 'p8') {
-          const custId = String(row.record.custId ?? '-');
-          // 交易码来自全局交易配置；未配置时只展示客户编号与名称
-          const txCode = p8Deal.data?.config?.txCode;
-          return `${custId}${txCode ? ` · ${txCode}` : ''}${
-            row.record.name ? ` · ${String(row.record.name)}` : ''
-          }`;
-        }
-        return String(row.record.title ?? row.record.query ?? '-');
+        // 对话用例名称存 title，P8 用例存 name
+        const name = typeBySuite.get(row.suite)?.kind === 'p8' ? row.record.name : row.record.title;
+        return name ? String(name) : '-';
+      },
+    },
+    {
+      title: '输入',
+      ellipsis: true,
+      render: (_, row) => {
+        // 对话用例输入取模板 query；P8 没有 query，展示客户编号
+        const input =
+          typeBySuite.get(row.suite)?.kind === 'p8' ? row.record.custId : row.record.query;
+        return input ? String(input) : '-';
       },
     },
     {
@@ -934,7 +944,7 @@ export default function CasesPage() {
           />
           <Input.Search
             allowClear
-            placeholder="用例名称 / 标题 / 输入"
+            placeholder="用例名称 / 输入"
             style={{ width: 240 }}
             value={nameInput}
             onChange={(event) => {
