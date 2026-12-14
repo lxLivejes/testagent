@@ -505,14 +505,15 @@ export default function RunsPage() {
     {
       title: '编号',
       dataIndex: 'seq',
-      width: 130,
+      // 列宽按需求压到一半，RUN0000039 会超出单元格
+      width: 60,
       render: (value: number, row: Run) => (
         <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
       ),
     },
     {
       title: '用例编号',
-      width: 140,
+      width: 70,
       ellipsis: true,
       render: (_value: unknown, row: Run) => (row.caseIds.length ? row.caseIds.join('、') : '-'),
     },
@@ -529,6 +530,8 @@ export default function RunsPage() {
     {
       title: '标签',
       dataIndex: 'tags',
+      // 按单标签 7 个字预留列宽（Tag 字号 12px + 内边距 + 单元格留白）
+      width: 128,
       render: (value: string[] | undefined, row) => {
         // 旧版本把 P8 评测集 id 默认写成了用例标签，展示时隐藏，避免 UUID 裸露
         const tags = (value ?? []).filter((tag) => !(row.executor === 'p8' && tag === row.type));
@@ -545,8 +548,8 @@ export default function RunsPage() {
     {
       title: '状态',
       dataIndex: 'status',
-      // 最长状态文案 4 个字（等待执行 / 执行完成 / 执行失败 / 执行异常），按 4 字收窄列宽
-      width: 96,
+      // 列宽按需求压到一半，4 字状态文案会超出单元格
+      width: 48,
       render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
     },
     {
@@ -559,6 +562,8 @@ export default function RunsPage() {
     {
       title: '通过/失败',
       dataIndex: 'verdictSummary',
+      // 按最宽标签「已判 1/1 次」预留，标签放不下时由 Space 自动换行
+      width: 128,
       render: (_value: Run['verdictSummary'], row: Run) => {
         if (row.status === 'queued' || row.status === 'running') return null;
         const verdicts = row.verdictSummary;
@@ -577,6 +582,8 @@ export default function RunsPage() {
     {
       title: '创建时间',
       dataIndex: 'createdAt',
+      // 在 120px 基础上再收三分之一；「2026/12/14 16:20:31」会在空格处折行
+      width: 80,
       render: (value: string) => new Date(value).toLocaleString('zh-CN'),
     },
     {
@@ -1379,7 +1386,7 @@ export default function RunsPage() {
                       <Space direction="vertical" style={{ width: '100%' }} size="middle">
                         <div>
                           <Typography.Text strong>请求</Typography.Text>
-                          <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
+                          <Typography.Text strong style={{ marginLeft: 8 }}>
                             {item.responseStatus !== null ? `HTTP ${item.responseStatus}` : ''}{' '}
                             {item.url ?? ''}
                           </Typography.Text>
