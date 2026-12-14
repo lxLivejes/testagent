@@ -370,7 +370,6 @@ export default function RunsPage() {
   const [caseNameInput, setCaseNameInput] = useState('');
   const [caseNameFilter, setCaseNameFilter] = useState<string | undefined>();
   const [verdictFilter, setVerdictFilter] = useState<'pass' | 'fail' | undefined>();
-  const [typeFilter, setTypeFilter] = useState<string | undefined>();
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [markFilter, setMarkFilter] = useState<RunMark | undefined>();
   const [createOpen, setCreateOpen] = useState(false);
@@ -393,7 +392,6 @@ export default function RunsPage() {
       page,
       pageSize,
       status,
-      typeFilter,
       seqFilter,
       caseIdFilter,
       caseNameFilter,
@@ -406,7 +404,6 @@ export default function RunsPage() {
         page,
         pageSize,
         status,
-        type: typeFilter,
         seq: seqFilter,
         caseId: caseIdFilter,
         caseName: caseNameFilter,
@@ -526,8 +523,8 @@ export default function RunsPage() {
     {
       title: '编号',
       dataIndex: 'seq',
-      // 列宽按需求压到一半，RUN0000039 会超出单元格
-      width: 60,
+      // 列宽按需求压到一半，再放宽一个数字宽度
+      width: 68,
       render: (value: number, row: Run) => (
         <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
       ),
@@ -536,7 +533,15 @@ export default function RunsPage() {
       title: '用例编号',
       width: 70,
       ellipsis: true,
-      render: (_value: unknown, row: Run) => (row.caseIds.length ? row.caseIds.join('、') : '-'),
+      // 点击用例编号打开该运行的详情抽屉，与「详情」操作等价
+      render: (_value: unknown, row: Run) =>
+        row.caseIds.length ? (
+          <a title={row.caseIds.join('、')} onClick={() => setSelectedId(row.id)}>
+            {row.caseIds.join('、')}
+          </a>
+        ) : (
+          '-'
+        ),
     },
     {
       title: '用例名称',
@@ -603,8 +608,8 @@ export default function RunsPage() {
     {
       title: '创建时间',
       dataIndex: 'createdAt',
-      // 在 120px 基础上再收三分之一；「2026/12/14 16:20:31」会在空格处折行
-      width: 80,
+      // 136px 基础上再缩短三分之一
+      width: 90,
       render: (value: string) => new Date(value).toLocaleString('zh-CN'),
     },
     {
@@ -936,17 +941,6 @@ export default function RunsPage() {
             onPressEnter={applyTextFilters}
           />
           <Select
-            allowClear
-            placeholder="按类型筛选"
-            style={{ width: 170 }}
-            value={typeFilter}
-            onChange={(value: string | undefined) => {
-              setTypeFilter(value);
-              setPage(1);
-            }}
-            options={typeOptions}
-          />
-          <Select
             mode="multiple"
             allowClear
             maxTagCount="responsive"
@@ -999,12 +993,10 @@ export default function RunsPage() {
             ]}
           />
           <Button onClick={applyTextFilters}>查询</Button>
-        </Space>
-        <div style={{ flexBasis: '100%', display: 'flex', justifyContent: 'flex-end' }}>
           <Button type="primary" onClick={() => setCreateOpen(true)}>
             发起评测
           </Button>
-        </div>
+        </Space>
       </div>
 
       <Table<Run>

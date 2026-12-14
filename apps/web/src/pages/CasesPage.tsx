@@ -823,6 +823,12 @@ export default function CasesPage() {
       dataIndex: 'id',
       width: 120,
       ellipsis: true,
+      // 点击用例编号直接打开编辑弹窗，与「编辑」操作等价
+      render: (value: string, row) => (
+        <Button type="link" size="small" style={{ padding: 0 }} onClick={() => openEdit(row)}>
+          {value}
+        </Button>
+      ),
     },
     {
       title: '用例名称',

@@ -33,7 +33,13 @@ export function toCaseSet(row: CaseSetRow): CaseSet {
 }
 
 export async function listCaseSets(db: Kysely<Database>): Promise<CaseSet[]> {
-  const rows = await db.selectFrom('case_sets').selectAll().orderBy('created_at', 'asc').execute();
+  // 最近编辑的评测集排在前面；id 作为稳定次序，避免同一时间戳顺序抖动
+  const rows = await db
+    .selectFrom('case_sets')
+    .selectAll()
+    .orderBy('updated_at', 'desc')
+    .orderBy('id', 'asc')
+    .execute();
   return rows.map(toCaseSet);
 }
 
