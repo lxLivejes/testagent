@@ -9,6 +9,8 @@
  * - 密钥只从环境变量读取，只进请求头，不写日志 / 请求体 / 运行配置。
  */
 
+const { fetchWithContext } = require('./_client');
+
 /** 默认 judge 提示词；运行配置页保存的自定义值经 EVAL_JUDGE_PROMPT 注入覆盖 */
 const JUDGE_SYSTEM_PROMPT = `你是 Agent 回复质量的评审员。输入包含 expected_script（期望话术）、actual（实际回复）和 strategy（产品策略），请对实际回复打分（0-100）：
 - script：与期望话术的语义一致性；
@@ -40,25 +42,29 @@ function parseJudgeJson(content) {
 /** 直连 OpenAI 兼容 /chat/completions；密钥只从环境变量读取，不写日志/请求体 */
 async function callOpenAiJudge({ baseUrl, apiKey, model, expected, actual, strategy, timeoutMs }) {
   const systemPrompt = (process.env.EVAL_JUDGE_PROMPT || '').trim() || JUDGE_SYSTEM_PROMPT;
-  const res = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey}`,
+  const res = await fetchWithContext(
+    `${baseUrl.replace(/\/+$/, '')}/chat/completions`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          {
+            role: 'user',
+            content: JSON.stringify({ expected_script: expected, actual, strategy }),
+          },
+        ],
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
     },
-    body: JSON.stringify({
-      model,
-      temperature: 0,
-      messages: [
-        { role: 'system', content: systemPrompt },
-        {
-          role: 'user',
-          content: JSON.stringify({ expected_script: expected, actual, strategy }),
-        },
-      ],
-    }),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+    'judge 接口',
+  );
   const text = await res.text();
   if (!res.ok) throw new Error(`judge ${res.status}: ${text.slice(0, 300)}`);
   let json;
@@ -103,12 +109,16 @@ async function runJudge({ expected, actual, strategy, fallbackBaseUrl }) {
         timeoutMs,
       });
     }
-    const res = await fetch(`${judgeBase}/api/judge`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ expected, actual, strategy }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const res = await fetchWithContext(
+      `${judgeBase}/api/judge`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expected, actual, strategy }),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      'judge 接口',
+    );
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json.success) {
       throw new Error((json && json.message) || `judge ${res.status}`);

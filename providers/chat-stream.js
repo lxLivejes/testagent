@@ -6,6 +6,7 @@ const {
   apiUrl,
   getPath,
   createStreamRecorder,
+  fetchWithContext,
 } = require('./_client');
 const { runJudge, findStrategy } = require('./judge');
 
@@ -88,17 +89,21 @@ module.exports = class ChatStreamProvider {
     const recorder = createStreamRecorder();
 
     const request = () =>
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: format === 'json' ? 'application/json' : 'text/event-stream',
-          ...authHeaders(token),
-          ...(cfg.headers || {}),
+      fetchWithContext(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: format === 'json' ? 'application/json' : 'text/event-stream',
+            ...authHeaders(token),
+            ...(cfg.headers || {}),
+          },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(cfg.timeoutMs),
         },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(cfg.timeoutMs),
-      });
+        '对话接口',
+      );
 
     let res = await request();
     if (res.status === 401 && cfg.auth.type === 'login') {

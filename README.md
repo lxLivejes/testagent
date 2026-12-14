@@ -69,6 +69,9 @@ npm run db:migrate
 真实评测走 `promptfoo eval` 子进程（`PROMPTFOO_BIN` 指向 Promptfoo 可执行文件，默认 `promptfoo`；
 本地未装时设为本地安装路径，或 `PROMPTFOO_BASE_ARGS` 补充安装/启动参数）。providers 目录的 CommonJS provider 由 Promptfoo 直接加载，无需额外配置。
 
+被测 Agent / 登录接口 / judge 不可达时，provider 报错会带上请求地址与底层原因（undici `cause`，如
+`ECONNREFUSED 10.0.0.1:8080`），按「执行错误」计入运行说明；请求超时仍以超时口径报出，不混为连接失败。
+
 Agent 单次响应超时默认 3 分钟（Agent 配置 `response.timeoutMs`，未配置回退 180000）。需要全局调整时设置
 `AGENT_RESPONSE_TIMEOUT_MS`（毫秒），优先级：环境变量 → Agent 配置 → 180000；该值只用于 provider 的
 Agent HTTP 请求超时。整体评测超时由 Runner 计算：

@@ -5,6 +5,7 @@ const {
   authHeaders,
   apiUrl,
   createStreamRecorder,
+  fetchWithContext,
 } = require('./_client');
 const { runJudge, findStrategy } = require('./judge');
 
@@ -89,17 +90,21 @@ module.exports = class AguiStreamProvider {
     const recorder = createStreamRecorder();
 
     const request = () =>
-      fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'text/event-stream',
-          ...authHeaders(token),
-          ...(cfg.headers || {}),
+      fetchWithContext(
+        url,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream',
+            ...authHeaders(token),
+            ...(cfg.headers || {}),
+          },
+          body: JSON.stringify(input),
+          signal: AbortSignal.timeout(cfg.timeoutMs),
         },
-        body: JSON.stringify(input),
-        signal: AbortSignal.timeout(cfg.timeoutMs),
-      });
+        'AG-UI 接口',
+      );
 
     let res = await request();
     if (res.status === 401 && cfg.auth.type === 'login') {

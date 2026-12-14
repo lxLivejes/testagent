@@ -126,6 +126,36 @@ function tokenKey(baseUrl, loginPath, username) {
   return `${baseUrl}|${loginPath || '/auth/login'}|${username || ''}`;
 }
 
+/** undici 的 fetch 失败时真正的原因在 cause 里（错误码 + 地址），没有它只能看到「fetch failed」 */
+function describeFetchCause(cause) {
+  if (!cause) return '';
+  // 多地址解析失败会抛 AggregateError，逐个地址拼接
+  if (Array.isArray(cause.errors) && cause.errors.length) {
+    return cause.errors
+      .map((item) => [item && item.code, item && item.message].filter(Boolean).join(' '))
+      .filter(Boolean)
+      .join('；');
+  }
+  if (typeof cause === 'string') return cause;
+  return [cause.code, cause.message].filter(Boolean).join(' ');
+}
+
+/**
+ * 包装 fetch：网络层失败时把 cause（ECONNREFUSED / ENOTFOUND / 地址）拼进错误信息，
+ * 方便在被测服务挂掉时定位是哪个地址不通。超时（TimeoutError）保持原样，
+ * 避免和连接失败混为一谈。
+ */
+async function fetchWithContext(url, init, label = '请求') {
+  try {
+    return await fetch(url, init);
+  } catch (err) {
+    if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw err;
+    const detail = describeFetchCause(err && err.cause);
+    const message = `${label} ${url} 失败${detail ? `：${detail}` : ''}（${err && err.message}）`;
+    throw new Error(message, { cause: err });
+  }
+}
+
 async function login(baseUrl, username, password, loginPath = '/auth/login') {
   if (!username || !password)
     throw new Error('缺少 TESTAGENT_USERNAME / TESTAGENT_PASSWORD（或 Agent 配置里的账号）');
@@ -135,12 +165,16 @@ async function login(baseUrl, username, password, loginPath = '/auth/login') {
   if (LOGIN_INFLIGHT.has(key)) return LOGIN_INFLIGHT.get(key);
 
   const task = (async () => {
-    const res = await fetch(apiUrl(baseUrl, loginPath), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password, channel: 'web' }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await fetchWithContext(
+      apiUrl(baseUrl, loginPath),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, channel: 'web' }),
+        signal: AbortSignal.timeout(15000),
+      },
+      '登录请求',
+    );
     const text = await res.text();
     if (!res.ok) throw new Error(`登录失败 ${res.status}: ${text.slice(0, 300)}`);
     const json = JSON.parse(text);
@@ -180,12 +214,16 @@ function authHeaders(token) {
 }
 
 async function postJson(baseUrl, p, body, token, timeoutMs = 30000, extraHeaders = {}) {
-  const res = await fetch(apiUrl(baseUrl, p), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...authHeaders(token), ...extraHeaders },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(timeoutMs),
-  });
+  const res = await fetchWithContext(
+    apiUrl(baseUrl, p),
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders(token), ...extraHeaders },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    },
+    '接口',
+  );
   const text = await res.text();
   let json;
   try {
@@ -246,4 +284,5 @@ module.exports = {
   apiUrl,
   getPath,
   createStreamRecorder,
+  fetchWithContext,
 };

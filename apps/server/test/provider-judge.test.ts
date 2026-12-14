@@ -274,3 +274,55 @@ describe('chat-stream provider LLM judge', () => {
     expect(result.metadata.judge).toBeNull();
   });
 });
+
+describe('provider 网络错误原因', () => {
+  /** undici 的 fetch 失败时，真实原因（错误码 + 地址）只在 cause 里 */
+  function fetchFailed(message: string, code: string): TypeError {
+    const cause = Object.assign(new Error(message), { code });
+    return Object.assign(new TypeError('fetch failed'), { cause });
+  }
+
+  it('AG-UI 接口不可达时，错误信息带上 URL 与 cause 地址', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(fetchFailed('connect ECONNREFUSED 10.0.0.3:9000', 'ECONNREFUSED')),
+    );
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+
+    await expect(provider.callApi('问题')).rejects.toThrow(
+      /AG-UI 接口 http:\/\/agent\.local\/agui\/run 失败：ECONNREFUSED connect ECONNREFUSED 10\.0\.0\.3:9000（fetch failed）/,
+    );
+  });
+
+  it('judge 接口不可达时，metadata.judge.error 带上 URL 与 cause 地址', async () => {
+    process.env.JUDGE_BASE_URL = 'http://judge-down.local';
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(chatSseBody([{ type: 'answer', delta: '请先确认身份。' }]), {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      )
+      .mockRejectedValueOnce(fetchFailed('connect ECONNREFUSED 10.0.0.4:7000', 'ECONNREFUSED'));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({
+      id: 'chat-test',
+      config: {
+        baseUrl: 'http://agent.local',
+        chatPath: '/api/chat/stream',
+        auth: { type: 'none' },
+        response: { format: 'sse' },
+      },
+    });
+    const result = await provider.callApi('问题', JUDGE_CONTEXT);
+
+    // judge 失败不抛出，原因写进 metadata 供分析阶段展示
+    expect(result.metadata.judge.error).toContain(
+      'judge 接口 http://judge-down.local/api/judge 失败：ECONNREFUSED connect ECONNREFUSED 10.0.0.4:7000',
+    );
+  });
+});

@@ -103,3 +103,45 @@ describe('chat-stream provider', () => {
     expect(result.output).toBe('你好世界');
   });
 });
+
+describe('chat-stream provider 网络错误', () => {
+  /** undici 的 fetch 失败时，真实原因（错误码 + 地址）只在 cause 里 */
+  function fetchFailed(message: string, code: string): TypeError {
+    const cause = Object.assign(new Error(message), { code });
+    return Object.assign(new TypeError('fetch failed'), { cause });
+  }
+
+  it('对话接口不可达时，错误信息带上 URL 与 cause 地址', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(fetchFailed('connect ECONNREFUSED 10.0.0.1:8080', 'ECONNREFUSED')),
+    );
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: BASE_CONFIG });
+
+    await expect(provider.callApi('你好')).rejects.toThrow(
+      /对话接口 http:\/\/agent\.local\/api\/chat\/stream 失败：ECONNREFUSED connect ECONNREFUSED 10\.0\.0\.1:8080（fetch failed）/,
+    );
+  });
+
+  it('登录接口不可达时，错误信息带上登录地址与 cause', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockRejectedValue(fetchFailed('connect ECONNREFUSED 10.0.0.2:8080', 'ECONNREFUSED')),
+    );
+
+    const provider = new ChatStreamProvider({
+      id: 'chat-test',
+      config: {
+        baseUrl: 'http://login-down.local',
+        chatPath: '/api/chat/stream',
+        auth: { type: 'login', username: 'tester', password: 'secret' },
+        response: { format: 'sse' },
+      },
+    });
+
+    await expect(provider.callApi('你好')).rejects.toThrow(
+      /登录请求 http:\/\/login-down\.local\/auth\/login 失败：ECONNREFUSED connect ECONNREFUSED 10\.0\.0\.2:8080（fetch failed）/,
+    );
+  });
+});
