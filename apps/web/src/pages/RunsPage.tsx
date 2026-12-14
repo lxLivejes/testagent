@@ -506,6 +506,32 @@ export default function RunsPage() {
       ),
     },
     {
+      title: '用例编号',
+      width: 140,
+      ellipsis: true,
+      render: (_value: unknown, row: Run) => (row.caseIds.length ? row.caseIds.join('、') : '-'),
+    },
+    {
+      title: '用例名称',
+      width: 200,
+      ellipsis: true,
+      render: (_value: unknown, row: Run) =>
+        row.caseItems
+          .map((item) => item.title)
+          .filter(Boolean)
+          .join('、') || '-',
+    },
+    {
+      title: '输入',
+      width: 200,
+      ellipsis: true,
+      render: (_value: unknown, row: Run) =>
+        row.caseItems
+          .map((item) => item.input)
+          .filter(Boolean)
+          .join('、') || '-',
+    },
+    {
       title: '类型',
       dataIndex: 'type',
       render: (value: string) => typeLabelById.get(value) ?? value,
@@ -925,6 +951,8 @@ export default function RunsPage() {
         columns={columns}
         dataSource={runs.data?.items ?? []}
         pagination={false}
+        // 增加用例编号 / 名称 / 输入后列宽超过页面，横向滚动放在表格内部
+        scroll={{ x: 1700 }}
       />
       <PaginationBar
         page={page}

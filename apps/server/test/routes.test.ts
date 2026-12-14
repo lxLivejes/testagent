@@ -189,14 +189,14 @@ describe('运行接口契约（fake db）', () => {
         suite: 'filter-suite',
         id: 'filter-a',
         sort_order: 10,
-        record: { query: 'q', tags: ['筛选A'] },
+        record: { query: '筛选用例 A 输入', title: '筛选用例 A', tags: ['筛选A'] },
         updated_at: null,
       },
       {
         suite: 'filter-suite',
         id: 'filter-b',
         sort_order: 11,
-        record: { query: 'q', tags: ['筛选B'] },
+        record: { query: '筛选用例 B 输入', title: '筛选用例 B', tags: ['筛选B'] },
         updated_at: null,
       },
     );
@@ -234,6 +234,10 @@ describe('运行接口契约（fake db）', () => {
     expect(bySeq.statusCode).toBe(200);
     expect(bySeq.json().data.items.map((item: { id: string }) => item.id)).toEqual([
       'run-filter-b',
+    ]);
+    // 外层运行列表按 caseIds 补用例编号 / 名称 / 输入
+    expect(bySeq.json().data.items[0].caseItems).toEqual([
+      { id: 'filter-b', title: '筛选用例 B', input: '筛选用例 B 输入' },
     ]);
 
     const byTypeAndSeq = await app.inject({

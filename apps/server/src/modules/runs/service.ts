@@ -45,6 +45,7 @@ export function toRun(
   row: RunRow,
   verdictSummary: VerdictSummary | null = null,
   tags: string[] = [],
+  caseItems: Run['caseItems'] = [],
 ): Run {
   return {
     id: row.id,
@@ -59,6 +60,7 @@ export function toRun(
     repeat: row.repeat,
     exitCode: row.exit_code ?? null,
     caseIds: Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [],
+    caseItems,
     tags,
     engine: row.engine ?? null,
     createdAt: row.created_at.toISOString(),
@@ -105,11 +107,19 @@ function verdictSummaryOf(row: RunRow, count: VerdictCount | undefined): Verdict
   return { total: summary?.total ?? count.judged, ...count };
 }
 
+interface RunCaseMeta {
+  tags: string[];
+  caseItems: Run['caseItems'];
+}
+
 /**
- * 运行涉及用例的标签：按 type→suite 分组批量查 cases，再按 case_ids 顺序去重合并。
- * 取当前用例库而非运行快照；整 suite 运行完成前 case_ids 为空，标签也为空。
+ * 运行涉及用例的标签与展示信息：按 type→suite 分组批量查 cases，再按 case_ids 顺序合并。
+ * 取当前用例库而非运行快照；整 suite 运行完成前 case_ids 为空，结果也为空。
  */
-async function runTags(db: Kysely<Database>, rows: RunRow[]): Promise<Map<string, string[]>> {
+async function runCaseMeta(
+  db: Kysely<Database>,
+  rows: RunRow[],
+): Promise<Map<string, RunCaseMeta>> {
   const idsBySuite = new Map<string, Set<string>>();
   for (const row of rows) {
     const suite = caseSetIdOfRun(row);
@@ -120,7 +130,7 @@ async function runTags(db: Kysely<Database>, rows: RunRow[]): Promise<Map<string
     idsBySuite.set(suite, set);
   }
 
-  const tagsByKey = new Map<string, string[]>();
+  const recordByKey = new Map<string, Record<string, unknown>>();
   await Promise.all(
     [...idsBySuite].map(async ([suite, ids]) => {
       const cases = await db
@@ -130,12 +140,9 @@ async function runTags(db: Kysely<Database>, rows: RunRow[]): Promise<Map<string
         .where('id', 'in', [...ids])
         .execute();
       for (const item of cases) {
-        const record = (item.record as Record<string, unknown> | null) ?? {};
-        tagsByKey.set(
+        recordByKey.set(
           `${suite}/${item.id}`,
-          Array.isArray(record.tags)
-            ? record.tags.map((tag) => String(tag).trim()).filter(Boolean)
-            : [],
+          (item.record as Record<string, unknown> | null) ?? {},
         );
       }
     }),
@@ -146,14 +153,27 @@ async function runTags(db: Kysely<Database>, rows: RunRow[]): Promise<Map<string
       const suite = caseSetIdOfRun(row);
       const ids = Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [];
       const tags: string[] = [];
+      const caseItems: Run['caseItems'] = [];
       if (suite) {
         for (const id of ids) {
-          for (const tag of tagsByKey.get(`${suite}/${id}`) ?? []) {
+          const record = recordByKey.get(`${suite}/${id}`);
+          if (!record) continue;
+          for (const tag of Array.isArray(record.tags)
+            ? record.tags.map((item) => String(item).trim()).filter(Boolean)
+            : []) {
             if (!tags.includes(tag)) tags.push(tag);
           }
+          // 对话用例：title / query；P8 用例：name / custId
+          const title = record.title ?? record.name;
+          const input = record.query ?? record.custId;
+          caseItems.push({
+            id,
+            title: typeof title === 'string' && title.trim() ? title.trim() : null,
+            input: typeof input === 'string' && input.trim() ? input.trim() : null,
+          });
         }
       }
-      return [row.id, tags] as const;
+      return [row.id, { tags, caseItems }] as const;
     }),
   );
 }
@@ -201,18 +221,24 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
       .offset(offsetOf(query))
       .execute(),
   ]);
-  const [counts, tags] = await Promise.all([
+  const [counts, meta] = await Promise.all([
     verdictCounts(
       db,
       rows.map((row) => row.id),
     ),
-    runTags(db, rows),
+    runCaseMeta(db, rows),
   ]);
 
   return {
-    items: rows.map((row) =>
-      toRun(row, verdictSummaryOf(row, counts.get(row.id)), tags.get(row.id) ?? []),
-    ),
+    items: rows.map((row) => {
+      const itemMeta = meta.get(row.id);
+      return toRun(
+        row,
+        verdictSummaryOf(row, counts.get(row.id)),
+        itemMeta?.tags ?? [],
+        itemMeta?.caseItems ?? [],
+      );
+    }),
     total: Number(countRow?.count ?? 0),
     page: query.page,
     pageSize: query.pageSize,
@@ -228,11 +254,12 @@ export async function getRun(db: Kysely<Database>, id: string): Promise<RunRow> 
 /** 详情接口：附带人工判定汇总，未判定时为 null */
 export async function getRunView(db: Kysely<Database>, id: string): Promise<Run> {
   const row = await getRun(db, id);
-  const [verdictSummary, tags] = await Promise.all([
+  const [verdictSummary, meta] = await Promise.all([
     getRunVerdictSummary(db, row),
-    runTags(db, [row]),
+    runCaseMeta(db, [row]),
   ]);
-  return toRun(row, verdictSummary, tags.get(row.id) ?? []);
+  const itemMeta = meta.get(row.id);
+  return toRun(row, verdictSummary, itemMeta?.tags ?? [], itemMeta?.caseItems ?? []);
 }
 
 /** 设置或清除一次执行的人工判定；verdict=null 时删除该条记录 */

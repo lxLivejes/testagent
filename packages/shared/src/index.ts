@@ -378,6 +378,19 @@ export const RunSchema = z.object({
   repeat: z.number().int().positive(),
   exitCode: z.number().nullable(),
   caseIds: z.array(z.string()).default([]),
+  /**
+   * 运行涉及用例的展示信息（编号 / 名称 / 输入），按 caseIds 顺序，按当前用例库读取；
+   * 用例已删除时该条缺省，前端编号仍可用 caseIds 展示。
+   */
+  caseItems: z
+    .array(
+      z.object({
+        id: z.string(),
+        title: z.string().nullable(),
+        input: z.string().nullable(),
+      }),
+    )
+    .default([]),
   /** 本次运行涉及用例的标签（按当前用例库汇总去重）；caseIds 为空或已删除的用例不计入 */
   tags: z.array(z.string()).default([]),
   engine: z.string().nullable(),
