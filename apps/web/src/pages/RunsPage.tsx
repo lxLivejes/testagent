@@ -315,10 +315,16 @@ function P8ResultPanel({ result }: { result: P8RunResultView }) {
       </Space>
       <Table
         size="small"
-        rowKey="caseId"
+        // 多次执行时同一 caseId 会重复出现，key 需带上行序号
+        rowKey={(row, index) => `${row.caseId}:${index ?? 0}`}
         columns={columns}
         dataSource={result.results}
-        pagination={false}
+        pagination={{
+          pageSize: 20,
+          showSizeChanger: true,
+          pageSizeOptions: [10, 20, 50, 100],
+          hideOnSinglePage: true,
+        }}
         // 9 列合计 1390px，超过 Drawer 内容宽；横向滚动放在表格内部，避免整个抽屉滚动
         scroll={{ x: 1390 }}
         expandable={{
@@ -1139,7 +1145,9 @@ export default function RunsPage() {
             ) : ['queued', 'running'].includes(detail.data.status) ? null : (
               <Tag>待人工判定</Tag>
             )}
-            {p8Result.data ? <P8ResultPanel result={p8Result.data} /> : null}
+            {p8Result.data ? (
+              <P8ResultPanel key={detail.data.id} result={p8Result.data} />
+            ) : null}
             {analysisData ? (
               <Space direction="vertical" style={{ width: '100%' }} size="small">
                 <Space wrap align="center">
@@ -1178,12 +1186,18 @@ export default function RunsPage() {
                   </Typography.Text>
                 ) : null}
                 <Table<AnalysisRow>
+                  key={detail.data.id}
                   size="small"
                   tableLayout="fixed"
                   rowKey={(row) => row.key}
                   columns={analysisColumns}
                   dataSource={analysisRows}
-                  pagination={false}
+                  pagination={{
+                    pageSize: 20,
+                    showSizeChanger: true,
+                    pageSizeOptions: [10, 20, 50, 100],
+                    hideOnSinglePage: true,
+                  }}
                   expandable={{
                     // 维度明细跟随行：单次执行看用例维度，多次执行看该次的维度
                     expandedRowRender: (row) => {
