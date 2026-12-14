@@ -83,6 +83,7 @@ export const api = {
       type?: string;
       status?: string;
       seq?: number;
+      caseId?: string;
       tags?: string;
       mark?: string;
     } = {},
@@ -93,6 +94,7 @@ export const api = {
     if (params.type) query.set('type', params.type);
     if (params.status) query.set('status', params.status);
     if (params.seq) query.set('seq', String(params.seq));
+    if (params.caseId) query.set('caseId', params.caseId);
     if (params.tags) query.set('tags', params.tags);
     if (params.mark) query.set('mark', params.mark);
     return request<Paginated<Run>>(`/api/runs?${query.toString()}`);
@@ -188,6 +190,7 @@ export const api = {
       page?: number;
       pageSize?: number;
       suite?: string;
+      caseId?: string;
       q?: string;
       tags?: string;
     } = {},
@@ -196,6 +199,7 @@ export const api = {
     if (params.page) query.set('page', String(params.page));
     if (params.pageSize) query.set('pageSize', String(params.pageSize));
     if (params.suite) query.set('suite', params.suite);
+    if (params.caseId) query.set('caseId', params.caseId);
     if (params.q) query.set('q', params.q);
     if (params.tags) query.set('tags', params.tags);
     return request<Paginated<CaseItem>>(`/api/cases?${query.toString()}`);

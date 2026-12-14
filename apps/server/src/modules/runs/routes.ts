@@ -37,6 +37,13 @@ const ListQuerySchema = PaginationQuerySchema.extend({
   type: z.string().min(1).optional(),
   status: z.string().min(1).optional(),
   seq: z.coerce.number().int().positive().optional(),
+  // 用例编号精确匹配：返回本次运行涉及该用例的记录
+  caseId: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((value) => value || undefined),
   tags: z
     .string()
     .trim()

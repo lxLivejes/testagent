@@ -21,6 +21,8 @@ type CaseRow = Selectable<Database['cases']>;
 
 export interface CaseListQuery extends PaginationQuery {
   suite?: string;
+  /** 用例编号（cases.id）精确匹配 */
+  caseId?: string;
   /** 名称关键字：P8 的 name、对话用例的 title / query，忽略大小写包含匹配 */
   q?: string;
   /** 逗号分隔的标签；任一命中即保留 */
@@ -162,6 +164,7 @@ export async function listCases(
 ): Promise<Paginated<CaseItem>> {
   let base = db.selectFrom('cases');
   if (query.suite) base = base.where('suite', '=', query.suite);
+  if (query.caseId) base = base.where('id', '=', query.caseId);
 
   if (query.q) {
     // 用例名称在不同链路字段不同：P8 写 name，对话用例写 title / query

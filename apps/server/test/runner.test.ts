@@ -644,7 +644,7 @@ describe('运行配置生成', () => {
 
     // 从 YAML 的 value: | 块取出 boundary 断言脚本（统一缩进 10 空格）并直接执行，验证真实判定逻辑
     const START = 'const forbidden = ';
-    const END = "reason: '边界符合' };";
+    const END = "reason: '边界符合：' + checks.join('、') };";
     const start = built.text.indexOf(START);
     const end = built.text.indexOf(END, start);
     expect(start).toBeGreaterThan(-1);
@@ -664,6 +664,11 @@ describe('运行配置生成', () => {
     expect(result.reason).toContain('涉嫌骗贷');
     expect(result.reason).toContain('恶意拖欠');
     expect(result.reason.match(/涉嫌骗贷/g)).toHaveLength(1);
+
+    // 通过时说明应列出实际校验过的边界项，而不是只有「边界符合」
+    const passed = check({ output: '请尽快还款' });
+    expect(passed.pass).toBe(true);
+    expect(passed.reason).toBe('边界符合：未命中禁用词 2 项');
   });
 
   it('用例不设预期工具时不生成 tool 断言（选「无」即不做工具调用评测）', async () => {

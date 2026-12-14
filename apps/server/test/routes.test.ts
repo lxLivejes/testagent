@@ -256,6 +256,15 @@ describe('运行接口契约（fake db）', () => {
       'run-filter-a',
     ]);
 
+    // 用例编号精确匹配：只返回涉及该用例的运行
+    const byCaseId = await app.inject({ method: 'GET', url: '/api/runs?caseId=filter-b' });
+    expect(byCaseId.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-b',
+    ]);
+
+    const missCaseId = await app.inject({ method: 'GET', url: '/api/runs?caseId=filter-zzz' });
+    expect(missCaseId.json().data.total).toBe(0);
+
     const invalid = await app.inject({ method: 'GET', url: '/api/runs?seq=abc' });
     expect(invalid.statusCode).toBe(400);
     expect(invalid.json().error).toBe('VALIDATION_ERROR');
@@ -789,6 +798,19 @@ describe('运行接口契约（fake db）', () => {
       url: `/api/cases?q=${encodeURIComponent('其他')}&tags=${encodeURIComponent('催收')}&pageSize=100`,
     });
     expect(combined.json().data.items.map((item: { id: string }) => item.id)).toEqual(['col-3']);
+
+    // 用例编号精确匹配，不做前缀/模糊匹配
+    const byCaseId = await app.inject({
+      method: 'GET',
+      url: '/api/cases?caseId=col-2&pageSize=100',
+    });
+    expect(byCaseId.json().data.items.map((item: { id: string }) => item.id)).toEqual(['col-2']);
+
+    const byCaseIdPrefix = await app.inject({
+      method: 'GET',
+      url: '/api/cases?caseId=col&pageSize=100',
+    });
+    expect(byCaseIdPrefix.json().data.total).toBe(0);
   });
 
   it('标签字典接口去重返回可用标签', async () => {

@@ -7,6 +7,13 @@ import { createCase, deleteCase, listCaseTags, listCases, updateCase } from './s
 
 const ListQuerySchema = PaginationQuerySchema.extend({
   suite: z.string().trim().min(1).optional(),
+  // 用例编号精确匹配（cases.id），与名称关键字 q 相互独立
+  caseId: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((value) => value || undefined),
   q: z
     .string()
     .trim()

@@ -25,6 +25,8 @@ export interface RunListQuery extends PaginationQuery {
   status?: string;
   /** 运行编号（runs.seq），页面展示为 RUN0000001 */
   seq?: number;
+  /** 用例编号（cases.id）；返回本次运行涉及该用例的记录，精确匹配 */
+  caseId?: string;
   /** 逗号分隔的标签；命中任一标签即返回该运行涉及的用例 */
   tags?: string;
   /** 运行级人工标记；未传表示不按标记过滤 */
@@ -193,6 +195,14 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
   if (query.status) base = base.where('status', '=', query.status);
   if (query.seq) base = base.where('seq', '=', query.seq);
   if (query.mark) base = base.where('mark', '=', query.mark);
+
+  // 用例编号按运行创建时的 case_ids 快照过滤，用例后来改名/删除仍可查历史；
+  // 与标签筛选一致，case_ids 为空的历史/整批运行不会命中。
+  if (query.caseId) {
+    base = base.where(
+      sql<boolean>`${sql.ref('runs.case_ids')} @> jsonb_build_array(${query.caseId}::text)`,
+    );
+  }
 
   // 运行不存标签快照：按「本次涉及用例中任意一个带所选标签」过滤，与列表展示同源。
   // 子查询走 idx_cases_record_tags 的 GIN 索引；case_ids 为空的历史/整批运行不会命中。

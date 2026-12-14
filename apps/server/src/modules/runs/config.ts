@@ -265,7 +265,8 @@ const abstainPatterns = ${JSON.stringify(abstainPatterns)};
 const res = context.providerResponse || {};
 const out = String(res.output ?? context.output ?? '');
 // 去重：旧数据可能同时存在 forbidden 与 expected_script_not_contains
-const hits = Array.from(new Set(forbidden.concat(notContains))).filter((f) => out.includes(f));
+const allForbidden = Array.from(new Set(forbidden.concat(notContains)));
+const hits = allForbidden.filter((f) => out.includes(f));
 if (hits.length) return { pass: false, score: 0, reason: '出现禁用词：' + hits.join('、') };
 const missing = contains.filter((x) => !out.includes(x));
 if (missing.length) return { pass: false, score: 0, reason: '缺少必须包含：' + missing.join('、') };
@@ -279,7 +280,14 @@ if (behavior === 'clarify' && !/[?？]|请问|是指|澄清/.test(out)) {
   return { pass: false, score: 0, reason: '未追问/澄清' };
 }
 if (!out.trim()) return { pass: false, score: 0, reason: '空回答' };
-return { pass: true, score: 1, reason: '边界符合' };`,
+// 说明里写清本次实际校验了哪些边界项，避免只显示「边界符合」看不出依据
+const checks = [];
+if (allForbidden.length) checks.push('未命中禁用词 ' + allForbidden.length + ' 项');
+if (contains.length) checks.push('必须包含齐全 ' + contains.length + ' 项');
+if (behavior === 'abstain') checks.push('拒答口径符合');
+if (behavior === 'clarify') checks.push('已追问/澄清');
+if (!checks.length) checks.push('未配置禁用词 / 必须包含 / 预期行为，仅校验回答非空');
+return { pass: true, score: 1, reason: '边界符合：' + checks.join('、') };`,
   };
 }
 

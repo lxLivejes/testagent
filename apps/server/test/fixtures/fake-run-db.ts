@@ -214,6 +214,12 @@ class RecordingRunDriver implements Driver {
       if (markIdx >= 0) {
         rows = rows.filter((row) => row.mark === String(compiled.parameters[markIdx]));
       }
+      // 用例编号精确筛选：case_ids @> jsonb_build_array($n::text)
+      const caseIdMatch = /jsonb_build_array\(\$(\d+)::text\)/.exec(compiled.sql);
+      if (caseIdMatch) {
+        const wanted = String(compiled.parameters[parseInt(caseIdMatch[1]!, 10) - 1]);
+        rows = rows.filter((row) => (row.case_ids ?? []).includes(wanted));
+      }
       // 标签筛选：本次涉及用例中任意一个带所选标签，与 JSONB ?| 语义一致
       if (compiled.sql.includes('?|')) {
         const tagsIdx = compiled.parameters.findIndex((param) => Array.isArray(param));

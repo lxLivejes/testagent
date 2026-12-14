@@ -364,6 +364,9 @@ export default function RunsPage() {
   // 编号是文本输入：区分输入中与已生效，只有回车/点搜索才请求
   const [seqInput, setSeqInput] = useState('');
   const [seqFilter, setSeqFilter] = useState<number | undefined>();
+  // 用例编号精确查询：筛选本次运行涉及该用例的记录
+  const [caseIdInput, setCaseIdInput] = useState('');
+  const [caseIdFilter, setCaseIdFilter] = useState<string | undefined>();
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [markFilter, setMarkFilter] = useState<RunMark | undefined>();
@@ -382,7 +385,17 @@ export default function RunsPage() {
   });
   const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
-    queryKey: ['runs', page, pageSize, status, typeFilter, seqFilter, tagFilter, markFilter],
+    queryKey: [
+      'runs',
+      page,
+      pageSize,
+      status,
+      typeFilter,
+      seqFilter,
+      caseIdFilter,
+      tagFilter,
+      markFilter,
+    ],
     queryFn: () =>
       api.runs({
         page,
@@ -390,6 +403,7 @@ export default function RunsPage() {
         status,
         type: typeFilter,
         seq: seqFilter,
+        caseId: caseIdFilter,
         tags: tagFilter.length ? tagFilter.join(',') : undefined,
         mark: markFilter,
       }),
@@ -876,6 +890,25 @@ export default function RunsPage() {
               setPage(1);
             }}
           />
+          <Input.Search
+            allowClear
+            placeholder="用例编号，如 TC-000001"
+            style={{ width: 200 }}
+            value={caseIdInput}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCaseIdInput(value);
+              // 清空输入立即撤销条件，不必再点搜索
+              if (!value && caseIdFilter) {
+                setCaseIdFilter(undefined);
+                setPage(1);
+              }
+            }}
+            onSearch={(value) => {
+              setCaseIdFilter(value.trim() || undefined);
+              setPage(1);
+            }}
+          />
           <Select
             allowClear
             placeholder="按类型筛选"
@@ -1038,10 +1071,7 @@ export default function RunsPage() {
         ) : (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             {detailInputs ? (
-              <Typography.Text
-                type="secondary"
-                style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}
-              >
+              <Typography.Text strong style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
                 输入：{detailInputs}
               </Typography.Text>
             ) : null}

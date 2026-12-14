@@ -505,6 +505,9 @@ export default function CasesPage() {
   // 文本条件区分输入中与已生效：只有回车/点搜索才请求
   const [nameInput, setNameInput] = useState('');
   const [nameFilter, setNameFilter] = useState('');
+  // 用例编号精确查询：同样只在回车/点搜索时生效
+  const [caseIdInput, setCaseIdInput] = useState('');
+  const [caseIdFilter, setCaseIdFilter] = useState('');
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [runCase, setRunCase] = useState<CaseItem | null>(null);
   const [editor, setEditor] = useState<{ mode: 'create' | 'edit'; row?: CaseItem } | null>(null);
@@ -514,12 +517,13 @@ export default function CasesPage() {
   const [setEditorOpen, setSetEditorOpen] = useState(false);
 
   const cases = useQuery({
-    queryKey: ['cases', page, suiteFilter, nameFilter, tagFilter],
+    queryKey: ['cases', page, suiteFilter, nameFilter, caseIdFilter, tagFilter],
     queryFn: () =>
       api.cases({
         page,
         pageSize: PAGE_SIZE,
         suite: suiteFilter,
+        caseId: caseIdFilter || undefined,
         q: nameFilter || undefined,
         tags: tagFilter.length ? tagFilter.join(',') : undefined,
       }),
@@ -958,6 +962,25 @@ export default function CasesPage() {
             }}
             onSearch={(value) => {
               setNameFilter(value.trim());
+              setPage(1);
+            }}
+          />
+          <Input.Search
+            allowClear
+            placeholder="用例编号，如 TC-000001"
+            style={{ width: 200 }}
+            value={caseIdInput}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCaseIdInput(value);
+              // 清空输入立即撤销条件，不必再点搜索
+              if (!value && caseIdFilter) {
+                setCaseIdFilter('');
+                setPage(1);
+              }
+            }}
+            onSearch={(value) => {
+              setCaseIdFilter(value.trim());
               setPage(1);
             }}
           />
