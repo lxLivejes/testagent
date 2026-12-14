@@ -47,6 +47,7 @@ const STRUCTURED_KEYS = new Set([
   'suite',
   'query',
   'title',
+  'coveragePoint',
   'severity',
   'repeat',
   'tags',
@@ -302,6 +303,7 @@ function recordToForm(row: CaseItem): CaseFormValues {
     expected_script_contains: splitList(record.expected_script_contains),
     abstain_patterns: splitList(record.abstain_patterns),
     source: record.source === undefined ? '' : String(record.source),
+    coveragePoint: record.coveragePoint === undefined ? '' : String(record.coveragePoint),
     advanced: Object.keys(advanced).length ? JSON.stringify(advanced, null, 2) : '',
   };
 }
@@ -338,6 +340,10 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   const source = values.source?.trim();
   if (source) record.source = source;
   else delete record.source;
+
+  const coveragePoint = values.coveragePoint?.trim();
+  if (coveragePoint) record.coveragePoint = coveragePoint;
+  else delete record.coveragePoint;
 
   // maxCount=1 保证最多一个；「无」时不写 expected_tool，运行配置不会生成 tool 断言
   const tool = (values.expected_tool ?? [])
@@ -1035,41 +1041,32 @@ export default function CasesPage() {
       >
         <Form form={caseForm} layout="vertical">
           <Row gutter={16}>
-            <Col span={editorKind === 'p8' ? 6 : 8}>
+            <Col span={6}>
               <Form.Item name="suite" label="Agent类型" rules={[{ required: true }]}>
                 <Select options={suiteOptions} disabled={editor?.mode === 'edit'} />
               </Form.Item>
             </Col>
-            {editorKind === 'p8' ? (
-              <>
-                <Col span={8}>
-                  <Form.Item name="name" label="用例名称">
-                    <Input placeholder="可选，进 PI 报告" />
-                  </Form.Item>
-                </Col>
-                <Col span={6}>
-                  <Form.Item name="tags" label="标签">
-                    <Select
-                      mode="tags"
-                      tokenSeparators={[',', '，']}
-                      placeholder="回车或逗号分隔"
-                    />
-                  </Form.Item>
-                </Col>
-              </>
-            ) : null}
-            <Col span={editorKind === 'p8' ? 4 : 6}>
+            <Col span={8}>
+              {editorKind === 'p8' ? (
+                <Form.Item name="name" label="用例名称">
+                  <Input placeholder="可选，进 PI 报告" />
+                </Form.Item>
+              ) : (
+                <Form.Item name="title" label="用例名称">
+                  <Input placeholder="可选" />
+                </Form.Item>
+              )}
+            </Col>
+            <Col span={6}>
+              <Form.Item name="tags" label="标签">
+                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
+              </Form.Item>
+            </Col>
+            <Col span={4}>
               <Form.Item name="severity" label="级别" rules={[{ required: true }]}>
                 <Select options={SEVERITY_OPTIONS} />
               </Form.Item>
             </Col>
-            {editorKind === 'p8' ? null : (
-              <Col span={6}>
-                <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
-                  <InputNumber min={1} max={5} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-            )}
           </Row>
           {editorKind === 'p8' ? (
             <>
@@ -1181,12 +1178,18 @@ export default function CasesPage() {
             </>
           ) : (
             <>
-              <Form.Item name="title" label="标题">
-                <Input placeholder="可选" />
-              </Form.Item>
-              <Form.Item name="tags" label="标签">
-                <Select mode="tags" tokenSeparators={[',', '，']} placeholder="回车或逗号分隔" />
-              </Form.Item>
+              <Row gutter={16}>
+                <Col span={18}>
+                  <Form.Item name="coveragePoint" label="测试要点">
+                    <Input placeholder="可选，用 / 分层" />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>
+                    <InputNumber min={1} max={5} style={{ width: '100%' }} />
+                  </Form.Item>
+                </Col>
+              </Row>
               <Form.Item
                 name="query"
                 label="输入（query）"
@@ -1250,8 +1253,9 @@ export default function CasesPage() {
                 <Input placeholder="可选" />
               </Form.Item>
 
-              <Form.Item name="advanced" label="高级字段（JSON，未在表单中的字段原样保留）">
-                <Input.TextArea rows={4} placeholder='{"expected_code":"OK"}' />
+              {/* 隐藏原始 JSON 编辑入口；字段保持注册，编辑保存时未知字段仍原样透传 */}
+              <Form.Item name="advanced" hidden>
+                <Input.TextArea rows={4} />
               </Form.Item>
               <Typography.Text type="secondary">
                 保存后立即生效：下一次运行使用新用例；已完成的运行与基线是快照，不受影响。
