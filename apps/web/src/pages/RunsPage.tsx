@@ -532,6 +532,13 @@ export default function RunsPage() {
       render: (value: string) => <Tag color={statusColor(value)}>{statusLabel(value)}</Tag>,
     },
     {
+      title: '标记',
+      dataIndex: 'mark',
+      width: 80,
+      render: (value: Run['mark']) =>
+        value ? <Tag color={markMeta[value].color}>{markMeta[value].label}</Tag> : '-',
+    },
+    {
       title: '通过/失败',
       dataIndex: 'verdictSummary',
       render: (_value: Run['verdictSummary'], row: Run) => {
@@ -557,10 +564,9 @@ export default function RunsPage() {
     },
     {
       title: '操作',
-      width: 180,
+      width: 140,
       render: (_value: unknown, row: Run) => (
         <Space size={4} wrap>
-          {row.mark ? <Tag color={markMeta[row.mark].color}>{markMeta[row.mark].label}</Tag> : null}
           <Dropdown
             trigger={['click']}
             menu={{
