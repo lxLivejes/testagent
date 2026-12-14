@@ -1,4 +1,5 @@
 import {
+  BookOutlined,
   ExperimentOutlined,
   FlagOutlined,
   HistoryOutlined,
@@ -13,6 +14,7 @@ import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-
 // 页面按路由懒加载：ECharts 只被 /trends 使用，不进入首屏 chunk
 const BaselinesPage = lazy(() => import('./pages/BaselinesPage'));
 const CasesPage = lazy(() => import('./pages/CasesPage'));
+const DocsPage = lazy(() => import('./pages/DocsPage'));
 const RunsPage = lazy(() => import('./pages/RunsPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const TrendsPage = lazy(() => import('./pages/TrendsPage'));
@@ -24,6 +26,7 @@ const navItems = [
   { key: '/runs', label: '执行记录', icon: <HistoryOutlined /> },
   { key: '/settings', label: '配置管理', icon: <SettingOutlined /> },
   { key: '/baselines', label: '基线管理', icon: <FlagOutlined /> },
+  { key: '/docs', label: '产品说明', icon: <BookOutlined /> },
 ];
 
 export default function App() {
@@ -81,6 +84,7 @@ export default function App() {
               <Route path="/settings" element={<SettingsPage />} />
               <Route path="/agents" element={<Navigate to="/settings" replace />} />
               <Route path="/baselines" element={<BaselinesPage />} />
+              <Route path="/docs" element={<DocsPage />} />
               <Route path="*" element={<Navigate to="/cases" replace />} />
             </Routes>
           </Suspense>
