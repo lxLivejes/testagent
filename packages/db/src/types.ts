@@ -20,6 +20,10 @@ export interface RunsTable {
   repeat: number;
   exit_code: number | null;
   case_ids: Generated<unknown>;
+  /** 与 case_ids 同序的用例名称快照（title / name，缺失回退编号） */
+  case_names: Generated<unknown>;
+  /** 涉及用例标签的去重并集，供列表筛选 */
+  case_tags: Generated<unknown>;
   engine: string | null;
   analysis: Generated<unknown>;
   /** promptfoo / p8 / demo；历史运行由迁移回填 */

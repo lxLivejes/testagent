@@ -17,6 +17,10 @@ export interface RunRowLike {
   repeat: number;
   exit_code: number | null;
   case_ids: string[] | null;
+  /** 与 case_ids 同序的用例名称快照；旧测试数据可省略 */
+  case_names?: string[] | null;
+  /** 沿用 case_ids 顺序的标签去重并集；旧测试数据可省略 */
+  case_tags?: string[] | null;
   engine: string | null;
   executor?: string | null;
   operator?: string | null;
@@ -92,6 +96,12 @@ function lastParam(params: readonly unknown[]): unknown {
   return params[params.length - 1];
 }
 
+/** jsonb 列在 fake 里保持数组形态：插入/更新值可能是 JSON 字符串 */
+function jsonArray(value: unknown): string[] | undefined {
+  if (typeof value === 'string') return JSON.parse(value) as string[];
+  return Array.isArray(value) ? value.map(String) : undefined;
+}
+
 /** 从 where/update 子句里取 `"col" = $N` 的参数下标（0 基），没有返回 -1 */
 function paramIndex(sql: string, column: string): number {
   const match = sql.match(new RegExp(`"${column}"\\s*=\\s*\\$(\\d+)`));
@@ -104,6 +114,31 @@ function paramIndex(sql: string, column: string): number {
  */
 class RecordingRunDriver implements Driver {
   constructor(private readonly store: RunFakeStore) {}
+
+  /** 旧测试数据没有 case_names 快照，按当前用例库回退 */
+  private liveCaseNames(row: RunRowLike): string[] {
+    const ids = row.case_ids ?? [];
+    return ids.map((id) => {
+      const item = this.store.cases.find((c) => c.suite === row.type && c.id === id);
+      const record = (item?.record ?? {}) as Record<string, unknown>;
+      const name = record.title ?? record.name;
+      return typeof name === 'string' && name.trim() ? name.trim() : id;
+    });
+  }
+
+  /** 旧测试数据没有 case_tags 快照，按当前用例库回退 */
+  private liveCaseTags(row: RunRowLike): string[] {
+    const ids = row.case_ids ?? [];
+    const tags: string[] = [];
+    for (const item of this.store.cases) {
+      if (item.suite !== row.type || !ids.includes(item.id)) continue;
+      const record = (item.record ?? {}) as Record<string, unknown>;
+      for (const tag of Array.isArray(record.tags) ? record.tags.map(String) : []) {
+        if (!tags.includes(tag)) tags.push(tag);
+      }
+    }
+    return tags;
+  }
 
   async init(): Promise<void> {}
   async beginTransaction(): Promise<void> {}
@@ -148,6 +183,8 @@ class RecordingRunDriver implements Driver {
           typeof rawCaseIds === 'string'
             ? (JSON.parse(rawCaseIds) as string[])
             : ((rawCaseIds as string[] | null) ?? null),
+        case_names: jsonArray(values.get('case_names')),
+        case_tags: jsonArray(values.get('case_tags')),
         engine: null,
         executor: (values.get('executor') as string | null) ?? null,
         operator: (values.get('operator') as string | null) ?? null,
@@ -220,18 +257,35 @@ class RecordingRunDriver implements Driver {
         const wanted = String(compiled.parameters[parseInt(caseIdMatch[1]!, 10) - 1]);
         rows = rows.filter((row) => (row.case_ids ?? []).includes(wanted));
       }
-      // 标签筛选：本次涉及用例中任意一个带所选标签，与 JSONB ?| 语义一致
+      // 用例名称：优先 case_names 快照，旧测试数据回退实时用例
+      if (compiled.sql.includes('jsonb_array_elements_text("runs"."case_names")')) {
+        const nameMatch = /name\.value ilike \$(\d+)/i.exec(compiled.sql);
+        const keyword = String(compiled.parameters[parseInt(nameMatch![1]!, 10) - 1] ?? '')
+          .replace(/^%|%$/g, '')
+          .toLowerCase();
+        rows = rows.filter((row) => {
+          const names = row.case_names?.length ? row.case_names : this.liveCaseNames(row);
+          return names.some((name) => name.toLowerCase().includes(keyword));
+        });
+      }
+      // 人工判定：pass = 有通过且无失败；fail = 存在失败判定
+      if (compiled.sql.includes('run_case_verdicts')) {
+        const verdicts = this.store.verdicts ?? [];
+        const has = (runId: string, value: string) =>
+          verdicts.some((item) => item.run_id === runId && item.verdict === value);
+        if (/verdict = 'pass'/.test(compiled.sql)) {
+          rows = rows.filter((row) => has(row.id, 'pass') && !has(row.id, 'fail'));
+        } else if (/verdict = 'fail'/.test(compiled.sql)) {
+          rows = rows.filter((row) => has(row.id, 'fail'));
+        }
+      }
+      // 标签筛选：命中 case_tags 快照中的任一标签，与 JSONB ?| 语义一致
       if (compiled.sql.includes('?|')) {
         const tagsIdx = compiled.parameters.findIndex((param) => Array.isArray(param));
         const selected = tagsIdx >= 0 ? (compiled.parameters[tagsIdx] as string[]).map(String) : [];
         rows = rows.filter((row) => {
-          const ids = row.case_ids ?? [];
-          return this.store.cases.some((item) => {
-            if (item.suite !== row.type || !ids.includes(item.id)) return false;
-            const record = (item.record ?? {}) as Record<string, unknown>;
-            const tags = Array.isArray(record.tags) ? record.tags.map(String) : [];
-            return tags.some((tag) => selected.includes(tag));
-          });
+          const tags = row.case_tags?.length ? row.case_tags : this.liveCaseTags(row);
+          return tags.some((tag) => selected.includes(tag));
         });
       }
       if (/count\(/i.test(compiled.sql)) return { rows: [{ count: rows.length }] };
@@ -580,9 +634,11 @@ class RecordingRunDriver implements Driver {
         const next: Record<string, unknown> = {};
         for (const [column, paramIdx] of setPairs) {
           const value = compiled.parameters[paramIdx];
-          // jsonb case_ids 写入时是 JSON 字符串，落库行保持数组形态便于断言
+          // jsonb 列写入时是 JSON 字符串，落库行保持数组形态便于断言
           next[column] =
-            column === 'case_ids' && typeof value === 'string' ? JSON.parse(value) : value;
+            ['case_ids', 'case_names', 'case_tags'].includes(column) && typeof value === 'string'
+              ? JSON.parse(value)
+              : value;
         }
         const updated = { ...row, ...next } as RunRowLike;
         const idx = this.store.runs.findIndex((r) => r.id === row.id);

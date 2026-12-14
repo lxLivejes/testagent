@@ -18,7 +18,7 @@ import {
   summarizePromptfooResult,
   type ResultSummary,
 } from './modules/runs/result.js';
-import type { RunRow } from './modules/runs/service.js';
+import { buildRunCaseSnapshot, type RunRow } from './modules/runs/service.js';
 import { getJudgePrompt } from './modules/settings/service.js';
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
@@ -424,6 +424,8 @@ class Runner {
         writer.append(`promptfoo: 执行错误 ${errorCount} 条：${errorDetail}\n`);
       }
 
+      // 与 case_ids 同批写快照，列表按名称 / 标签筛选时不依赖实时 join
+      const snapshot = await buildRunCaseSnapshot(db, suite, selectedCaseIds);
       await db.transaction().execute(async (trx) => {
         const updated = await trx
           .updateTable('runs')
@@ -434,6 +436,8 @@ class Runner {
             exit_code: outcomeCode,
             engine: 'promptfoo',
             case_ids: JSON.stringify(selectedCaseIds),
+            case_names: JSON.stringify(snapshot.caseNames),
+            case_tags: JSON.stringify(snapshot.caseTags),
             error: errorMessage,
             analysis: analysisSummary,
             summary: {
@@ -506,6 +510,8 @@ class Runner {
     }
 
     const now = new Date();
+    // 与 case_ids 同批写快照，列表按名称 / 标签筛选时不依赖实时 join
+    const snapshot = await buildRunCaseSnapshot(db, run.type, outcome.selectedCaseIds);
     const written = await db.transaction().execute(async (trx) => {
       const updated = await trx
         .updateTable('runs')
@@ -515,6 +521,8 @@ class Runner {
           updated_at: now,
           engine: 'p8-exec',
           case_ids: JSON.stringify(outcome.selectedCaseIds),
+          case_names: JSON.stringify(snapshot.caseNames),
+          case_tags: JSON.stringify(snapshot.caseTags),
           error: outcome.error,
           analysis: outcome.analysis,
           summary: outcome.summary,

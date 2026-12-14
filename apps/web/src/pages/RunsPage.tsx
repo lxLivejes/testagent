@@ -361,12 +361,15 @@ export default function RunsPage() {
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [status, setStatus] = useState<string | undefined>();
-  // 编号是文本输入：区分输入中与已生效，只有回车/点搜索才请求
+  // 文本条件（运行编号 / 用例编号 / 用例名称）区分输入中与已生效，
+  // 统一由回车或「查询」按钮提交，避免每敲一个字就请求
   const [seqInput, setSeqInput] = useState('');
   const [seqFilter, setSeqFilter] = useState<number | undefined>();
-  // 用例编号精确查询：筛选本次运行涉及该用例的记录
   const [caseIdInput, setCaseIdInput] = useState('');
   const [caseIdFilter, setCaseIdFilter] = useState<string | undefined>();
+  const [caseNameInput, setCaseNameInput] = useState('');
+  const [caseNameFilter, setCaseNameFilter] = useState<string | undefined>();
+  const [verdictFilter, setVerdictFilter] = useState<'pass' | 'fail' | undefined>();
   const [typeFilter, setTypeFilter] = useState<string | undefined>();
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [markFilter, setMarkFilter] = useState<RunMark | undefined>();
@@ -393,6 +396,8 @@ export default function RunsPage() {
       typeFilter,
       seqFilter,
       caseIdFilter,
+      caseNameFilter,
+      verdictFilter,
       tagFilter,
       markFilter,
     ],
@@ -404,6 +409,8 @@ export default function RunsPage() {
         type: typeFilter,
         seq: seqFilter,
         caseId: caseIdFilter,
+        caseName: caseNameFilter,
+        verdict: verdictFilter,
         tags: tagFilter.length ? tagFilter.join(',') : undefined,
         mark: markFilter,
       }),
@@ -860,6 +867,19 @@ export default function RunsPage() {
       )
     : [];
 
+  /** 文本条件统一提交：运行编号格式非法时提示并保持原筛选不变 */
+  const applyTextFilters = () => {
+    const seq = parseRunSeq(seqInput);
+    if (seqInput.trim() && seq === undefined) {
+      message.error('编号格式应为 RUN0000001 或数字');
+      return;
+    }
+    setSeqFilter(seq);
+    setCaseIdFilter(caseIdInput.trim() || undefined);
+    setCaseNameFilter(caseNameInput.trim() || undefined);
+    setPage(1);
+  };
+
   return (
     <>
       <div className="page-head">
@@ -867,7 +887,7 @@ export default function RunsPage() {
           执行记录
         </Typography.Title>
         <Space wrap>
-          <Input.Search
+          <Input
             allowClear
             placeholder="编号，如 RUN0000001"
             style={{ width: 200 }}
@@ -875,22 +895,15 @@ export default function RunsPage() {
             onChange={(event) => {
               const value = event.target.value;
               setSeqInput(value);
-              // 清空输入立即撤销条件，不必再点搜索
+              // 清空输入立即撤销条件，不必再点查询
               if (!value && seqFilter !== undefined) {
                 setSeqFilter(undefined);
                 setPage(1);
               }
             }}
-            onSearch={(value) => {
-              if (value.trim() && parseRunSeq(value) === undefined) {
-                message.error('编号格式应为 RUN0000001 或数字');
-                return;
-              }
-              setSeqFilter(parseRunSeq(value));
-              setPage(1);
-            }}
+            onPressEnter={applyTextFilters}
           />
-          <Input.Search
+          <Input
             allowClear
             placeholder="用例编号，如 TC-000001"
             style={{ width: 200 }}
@@ -898,16 +911,29 @@ export default function RunsPage() {
             onChange={(event) => {
               const value = event.target.value;
               setCaseIdInput(value);
-              // 清空输入立即撤销条件，不必再点搜索
+              // 清空输入立即撤销条件，不必再点查询
               if (!value && caseIdFilter) {
                 setCaseIdFilter(undefined);
                 setPage(1);
               }
             }}
-            onSearch={(value) => {
-              setCaseIdFilter(value.trim() || undefined);
-              setPage(1);
+            onPressEnter={applyTextFilters}
+          />
+          <Input
+            allowClear
+            placeholder="用例名称"
+            style={{ width: 200 }}
+            value={caseNameInput}
+            onChange={(event) => {
+              const value = event.target.value;
+              setCaseNameInput(value);
+              // 模糊条件清空后立即撤销，避免列表停留在旧结果
+              if (!value && caseNameFilter) {
+                setCaseNameFilter(undefined);
+                setPage(1);
+              }
             }}
+            onPressEnter={applyTextFilters}
           />
           <Select
             allowClear
@@ -958,10 +984,27 @@ export default function RunsPage() {
               label: meta.label,
             }))}
           />
+          <Select
+            allowClear
+            placeholder="通过/失败"
+            style={{ width: 130 }}
+            value={verdictFilter}
+            onChange={(value: 'pass' | 'fail' | undefined) => {
+              setVerdictFilter(value);
+              setPage(1);
+            }}
+            options={[
+              { value: 'pass', label: '通过' },
+              { value: 'fail', label: '失败' },
+            ]}
+          />
+          <Button onClick={applyTextFilters}>查询</Button>
+        </Space>
+        <div style={{ flexBasis: '100%', display: 'flex', justifyContent: 'flex-end' }}>
           <Button type="primary" onClick={() => setCreateOpen(true)}>
             发起评测
           </Button>
-        </Space>
+        </div>
       </div>
 
       <Table<Run>

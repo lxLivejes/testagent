@@ -84,6 +84,8 @@ export const api = {
       status?: string;
       seq?: number;
       caseId?: string;
+      caseName?: string;
+      verdict?: 'pass' | 'fail';
       tags?: string;
       mark?: string;
     } = {},
@@ -95,6 +97,8 @@ export const api = {
     if (params.status) query.set('status', params.status);
     if (params.seq) query.set('seq', String(params.seq));
     if (params.caseId) query.set('caseId', params.caseId);
+    if (params.caseName) query.set('caseName', params.caseName);
+    if (params.verdict) query.set('verdict', params.verdict);
     if (params.tags) query.set('tags', params.tags);
     if (params.mark) query.set('mark', params.mark);
     return request<Paginated<Run>>(`/api/runs?${query.toString()}`);

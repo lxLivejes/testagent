@@ -44,6 +44,18 @@ const ListQuerySchema = PaginationQuerySchema.extend({
     .max(100)
     .optional()
     .transform((value) => value || undefined),
+  // 用例名称：对运行快照做忽略大小写的包含匹配
+  caseName: z
+    .string()
+    .trim()
+    .max(200)
+    .optional()
+    .transform((value) => value || undefined),
+  // 下拉清空时前端可能传空串，归一化为 undefined
+  verdict: z.preprocess(
+    (value) => (value === '' ? undefined : value),
+    z.enum(['pass', 'fail']).optional(),
+  ),
   tags: z
     .string()
     .trim()

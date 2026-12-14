@@ -27,7 +27,11 @@ export interface RunListQuery extends PaginationQuery {
   seq?: number;
   /** 用例编号（cases.id）；返回本次运行涉及该用例的记录，精确匹配 */
   caseId?: string;
-  /** 逗号分隔的标签；命中任一标签即返回该运行涉及的用例 */
+  /** 用例名称关键字；对 case_names 快照做忽略大小写的包含匹配 */
+  caseName?: string;
+  /** 人工判定：pass = 有通过且无失败；fail = 存在失败判定 */
+  verdict?: 'pass' | 'fail';
+  /** 逗号分隔的标签；命中运行用例快照中的任一标签即返回 */
   tags?: string;
   /** 运行级人工标记；未传表示不按标记过滤 */
   mark?: RunMark;
@@ -114,9 +118,46 @@ interface RunCaseMeta {
   caseItems: Run['caseItems'];
 }
 
+function toStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.map((item) => String(item).trim()).filter(Boolean) : [];
+}
+
 /**
- * 运行涉及用例的标签与展示信息：按 type→suite 分组批量查 cases，再按 case_ids 顺序合并。
- * 取当前用例库而非运行快照；整 suite 运行完成前 case_ids 为空，结果也为空。
+ * 运行涉及的用例快照：名称与 caseIds 同序（title / name，缺失回退编号），
+ * 标签为涉及用例标签的去重并集。筛选与展示都以此为准，不再依赖实时 join。
+ */
+export async function buildRunCaseSnapshot(
+  db: Kysely<Database>,
+  suite: string,
+  caseIds: string[],
+): Promise<{ caseNames: string[]; caseTags: string[] }> {
+  if (!caseIds.length) return { caseNames: [], caseTags: [] };
+  const rows = await db
+    .selectFrom('cases')
+    .select(['id', 'record'])
+    .where('suite', '=', suite)
+    .where('id', 'in', caseIds)
+    .execute();
+  const recordById = new Map(
+    rows.map((row) => [row.id, (row.record as Record<string, unknown> | null) ?? {}]),
+  );
+
+  const caseNames: string[] = [];
+  const caseTags: string[] = [];
+  for (const id of caseIds) {
+    const record = recordById.get(id);
+    const name = record?.title ?? record?.name;
+    caseNames.push(typeof name === 'string' && name.trim() ? name.trim() : id);
+    for (const tag of toStringList(record?.tags)) {
+      if (!caseTags.includes(tag)) caseTags.push(tag);
+    }
+  }
+  return { caseNames, caseTags };
+}
+
+/**
+ * 运行涉及用例的标签与展示信息：标签优先取 case_tags 快照，名称优先取 case_names 快照；
+ * 快照为空（旧数据或整批运行完成前）时回退当前用例库。
  */
 async function runCaseMeta(
   db: Kysely<Database>,
@@ -154,28 +195,37 @@ async function runCaseMeta(
     rows.map((row) => {
       const suite = caseSetIdOfRun(row);
       const ids = Array.isArray(row.case_ids) ? (row.case_ids as string[]) : [];
+      const snapshotNames = toStringList(row.case_names);
+      const snapshotTags = toStringList(row.case_tags);
       const tags: string[] = [];
       const caseItems: Run['caseItems'] = [];
       if (suite) {
-        for (const id of ids) {
+        ids.forEach((id, index) => {
           const record = recordByKey.get(`${suite}/${id}`);
-          if (!record) continue;
-          for (const tag of Array.isArray(record.tags)
-            ? record.tags.map((item) => String(item).trim()).filter(Boolean)
-            : []) {
-            if (!tags.includes(tag)) tags.push(tag);
+          if (!record) return;
+          if (!snapshotTags.length) {
+            for (const tag of toStringList(record.tags)) {
+              if (!tags.includes(tag)) tags.push(tag);
+            }
           }
           // 对话用例：title / query；P8 用例：name / custId
-          const title = record.title ?? record.name;
+          const liveTitle = record.title ?? record.name;
+          const snapshotTitle = snapshotNames[index];
+          const title =
+            snapshotTitle && snapshotTitle !== id
+              ? snapshotTitle
+              : typeof liveTitle === 'string' && liveTitle.trim()
+                ? liveTitle.trim()
+                : null;
           const input = record.query ?? record.custId;
           caseItems.push({
             id,
-            title: typeof title === 'string' && title.trim() ? title.trim() : null,
+            title,
             input: typeof input === 'string' && input.trim() ? input.trim() : null,
           });
-        }
+        });
       }
-      return [row.id, { tags, caseItems }] as const;
+      return [row.id, { tags: snapshotTags.length ? snapshotTags : tags, caseItems }] as const;
     }),
   );
 }
@@ -196,30 +246,56 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
   if (query.seq) base = base.where('seq', '=', query.seq);
   if (query.mark) base = base.where('mark', '=', query.mark);
 
-  // 用例编号按运行创建时的 case_ids 快照过滤，用例后来改名/删除仍可查历史；
-  // 与标签筛选一致，case_ids 为空的历史/整批运行不会命中。
+  // 用例编号 / 名称 / 标签均按运行快照过滤，用例后来改名或删除仍可查历史；
+  // 整批运行在完成前快照为空，不会命中（与 case_ids 口径一致）。
   if (query.caseId) {
     base = base.where(
       sql<boolean>`${sql.ref('runs.case_ids')} @> jsonb_build_array(${query.caseId}::text)`,
     );
   }
 
-  // 运行不存标签快照：按「本次涉及用例中任意一个带所选标签」过滤，与列表展示同源。
-  // 子查询走 idx_cases_record_tags 的 GIN 索引；case_ids 为空的历史/整批运行不会命中。
+  if (query.caseName) {
+    const pattern = `%${query.caseName}%`;
+    base = base.where(
+      sql<boolean>`exists (
+        select 1
+        from jsonb_array_elements_text(${sql.ref('runs.case_names')}) as name(value)
+        where name.value ilike ${pattern}
+      )`,
+    );
+  }
+
+  // 与列表「通过/失败」列同源：通过 = 有判定且无失败；失败 = 存在失败判定
+  if (query.verdict === 'pass') {
+    base = base
+      .where(
+        sql<boolean>`exists (
+          select 1 from run_case_verdicts v
+          where v.run_id = ${sql.ref('runs.id')} and v.verdict = 'pass'
+        )`,
+      )
+      .where(
+        sql<boolean>`not exists (
+          select 1 from run_case_verdicts v
+          where v.run_id = ${sql.ref('runs.id')} and v.verdict = 'fail'
+        )`,
+      );
+  } else if (query.verdict === 'fail') {
+    base = base.where(
+      sql<boolean>`exists (
+        select 1 from run_case_verdicts v
+        where v.run_id = ${sql.ref('runs.id')} and v.verdict = 'fail'
+      )`,
+    );
+  }
+
+  // 标签筛选直接查 case_tags 快照，走 idx_runs_case_tags 的 GIN 索引。
   const wantedTags = (query.tags ?? '')
     .split(',')
     .map((tag) => tag.trim())
     .filter(Boolean);
   if (wantedTags.length) {
-    base = base.where(
-      sql<boolean>`exists (
-        select 1
-        from cases c
-        where c.suite = ${sql.ref('runs.type')}
-          and c.id in (select jsonb_array_elements_text(${sql.ref('runs.case_ids')}))
-          and ${sql.ref('c.record')}->'tags' ?| ${wantedTags}::text[]
-      )`,
-    );
+    base = base.where(sql<boolean>`${sql.ref('runs.case_tags')} ?| ${wantedTags}::text[]`);
   }
 
   const [countRow, rows] = await Promise.all([
@@ -338,6 +414,8 @@ export async function createRun(
       .where('name', '=', 'run')
       .returning('value')
       .executeTakeFirstOrThrow();
+    // 显式选用例时立即写快照；整评测集运行在 runner 完成时再补
+    const snapshot = await buildRunCaseSnapshot(trx, input.type, input.caseIds ?? []);
     return trx
       .insertInto('runs')
       .values({
@@ -352,6 +430,8 @@ export async function createRun(
         repeat: input.repeat,
         // jsonb：pg 会把 JS 数组写成 PG 数组字面量，必须显式 JSON 序列化
         case_ids: JSON.stringify(input.caseIds ?? []),
+        case_names: JSON.stringify(snapshot.caseNames),
+        case_tags: JSON.stringify(snapshot.caseTags),
         created_at: now,
         updated_at: now,
       })

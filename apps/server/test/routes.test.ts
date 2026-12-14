@@ -163,6 +163,11 @@ describe('运行接口契约（fake db）', () => {
     expect(res.json().data.id).toBeTruthy();
     expect(res.json().data.seq).toBe(1);
     expect(res.json().data.caseIds).toEqual(['col-1']);
+
+    // 显式选用例时创建即写名称 / 标签快照；col-1 没有 title，名称回退编号
+    const createdRow = store.runs.find((row) => row.id === res.json().data.id);
+    expect(createdRow?.case_names).toEqual(['col-1']);
+    expect(createdRow?.case_tags).toEqual([]);
   });
 
   it('每次发起评测分配新的递增编号', async () => {
@@ -226,9 +231,33 @@ describe('运行接口契约（fake db）', () => {
       finished_at: null,
     });
     store.runs.push(
-      filterRun('run-filter-a', 9001, ['filter-a']),
-      filterRun('run-filter-b', 9002, ['filter-b']),
+      {
+        ...filterRun('run-filter-a', 9001, ['filter-a']),
+        case_names: ['筛选用例 A'],
+        case_tags: ['筛选A'],
+      },
+      {
+        ...filterRun('run-filter-b', 9002, ['filter-b']),
+        case_names: ['筛选用例 B'],
+        case_tags: ['筛选B'],
+      },
     );
+    store.verdicts = [
+      {
+        run_id: 'run-filter-a',
+        case_id: 'filter-a',
+        run_index: 0,
+        verdict: 'pass',
+        updated_at: now,
+      },
+      {
+        run_id: 'run-filter-b',
+        case_id: 'filter-b',
+        run_index: 0,
+        verdict: 'fail',
+        updated_at: now,
+      },
+    ];
 
     const bySeq = await app.inject({ method: 'GET', url: '/api/runs?seq=9002' });
     expect(bySeq.statusCode).toBe(200);
@@ -264,6 +293,45 @@ describe('运行接口契约（fake db）', () => {
 
     const missCaseId = await app.inject({ method: 'GET', url: '/api/runs?caseId=filter-zzz' });
     expect(missCaseId.json().data.total).toBe(0);
+
+    // 用例名称按 case_names 快照模糊匹配
+    const byCaseName = await app.inject({
+      method: 'GET',
+      url: `/api/runs?type=filter-suite&caseName=${encodeURIComponent('用例 B')}`,
+    });
+    expect(byCaseName.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-b',
+    ]);
+
+    const missCaseName = await app.inject({
+      method: 'GET',
+      url: `/api/runs?type=filter-suite&caseName=${encodeURIComponent('不存在')}`,
+    });
+    expect(missCaseName.json().data.total).toBe(0);
+
+    // 人工判定：pass = 有通过且无失败，fail = 存在失败
+    const byPass = await app.inject({
+      method: 'GET',
+      url: '/api/runs?type=filter-suite&verdict=pass',
+    });
+    expect(byPass.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-a',
+    ]);
+
+    const byFail = await app.inject({
+      method: 'GET',
+      url: '/api/runs?type=filter-suite&verdict=fail',
+    });
+    expect(byFail.json().data.items.map((item: { id: string }) => item.id)).toEqual([
+      'run-filter-b',
+    ]);
+
+    const invalidVerdict = await app.inject({
+      method: 'GET',
+      url: '/api/runs?verdict=other',
+    });
+    expect(invalidVerdict.statusCode).toBe(400);
+    expect(invalidVerdict.json().error).toBe('VALIDATION_ERROR');
 
     const invalid = await app.inject({ method: 'GET', url: '/api/runs?seq=abc' });
     expect(invalid.statusCode).toBe(400);
