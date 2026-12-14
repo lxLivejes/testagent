@@ -257,15 +257,15 @@ class RecordingRunDriver implements Driver {
         const wanted = String(compiled.parameters[parseInt(caseIdMatch[1]!, 10) - 1]);
         rows = rows.filter((row) => (row.case_ids ?? []).includes(wanted));
       }
-      // 用例名称：优先 case_names 快照，旧测试数据回退实时用例
-      if (compiled.sql.includes('jsonb_array_elements_text("runs"."case_names")')) {
-        const nameMatch = /name\.value ilike \$(\d+)/i.exec(compiled.sql);
+      // 用例名称：case_names 快照转 JSON 文本后 ilike，旧测试数据回退实时用例
+      if (compiled.sql.includes('"runs"."case_names"::text ilike')) {
+        const nameMatch = /"runs"\."case_names"::text ilike \$(\d+)/i.exec(compiled.sql);
         const keyword = String(compiled.parameters[parseInt(nameMatch![1]!, 10) - 1] ?? '')
           .replace(/^%|%$/g, '')
           .toLowerCase();
         rows = rows.filter((row) => {
           const names = row.case_names?.length ? row.case_names : this.liveCaseNames(row);
-          return names.some((name) => name.toLowerCase().includes(keyword));
+          return JSON.stringify(names).toLowerCase().includes(keyword);
         });
       }
       // 人工判定：pass = 有通过且无失败；fail = 存在失败判定

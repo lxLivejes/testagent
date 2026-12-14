@@ -96,7 +96,8 @@ function readStat(value: unknown): { stat: RunCaseStat; result: TrendCaseResult 
 
 /**
  * 趋势点：只读运行完成时落库的 analysis 摘要（runner 写入），不重算 result.json。
- * 时间窗内最多返回 500 个运行点，按时间升序，供前端按 type 分组成折线。
+ * 时间窗内取最近 500 次运行，再翻回升序，供前端按 type 分组成折线；
+ * 概览只需要摘要，caseStats 在 SQL 侧剔除，减少传输与 JSON 解析。
  */
 export async function listTrendPoints(
   db: Kysely<Database>,
@@ -105,14 +106,21 @@ export async function listTrendPoints(
   const since = new Date(Date.now() - query.days * 24 * 60 * 60 * 1000);
   let base = db
     .selectFrom('runs')
-    .select(['id', 'seq', 'type', 'status', 'created_at', 'analysis'])
+    .select([
+      'id',
+      'seq',
+      'type',
+      'status',
+      'created_at',
+      sql<unknown>`${sql.ref('analysis')} - 'caseStats'`.as('analysis'),
+    ])
     .where('analysis', 'is not', null)
     .where('created_at', '>=', since);
   if (query.type) base = base.where('type', '=', query.type);
 
-  const rows = await base.orderBy('created_at', 'asc').limit(MAX_POINTS).execute();
+  const rows = await base.orderBy('created_at', 'desc').limit(MAX_POINTS).execute();
 
-  return { points: buildTrendPoints(rows) };
+  return { points: buildTrendPoints(rows.reverse()) };
 }
 
 /** 纯映射，便于单测；逐轮分数缺失的历史运行退回整体均分 */

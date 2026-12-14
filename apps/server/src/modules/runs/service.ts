@@ -18,7 +18,32 @@ import { getBaseline, toBaselineSummary } from '../baselines/service.js';
 import { analyzePromptfooResult, compareAnalysis, type AnalysisResult } from './analysis.js';
 import { caseSetIdOfRun, listSuiteCases } from './config.js';
 
-export type RunRow = Selectable<Database['runs']>;
+/** 运行读写的公共列；analysis 大 JSONB 仅趋势接口读取，列表/详情不加载 */
+export type RunRow = Omit<Selectable<Database['runs']>, 'analysis'>;
+
+const RUN_COLUMNS = [
+  'id',
+  'seq',
+  'type',
+  'status',
+  'note',
+  'agent_id',
+  'repeat',
+  'exit_code',
+  'case_ids',
+  'case_names',
+  'case_tags',
+  'engine',
+  'executor',
+  'operator',
+  'mark',
+  'created_at',
+  'updated_at',
+  'started_at',
+  'finished_at',
+  'error',
+  'summary',
+] as const;
 
 export interface RunListQuery extends PaginationQuery {
   type?: string;
@@ -254,15 +279,10 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
     );
   }
 
+  // 对 JSON 文本做包含匹配，可命中 idx_runs_case_names_trgm 的 trigram 索引
   if (query.caseName) {
     const pattern = `%${query.caseName}%`;
-    base = base.where(
-      sql<boolean>`exists (
-        select 1
-        from jsonb_array_elements_text(${sql.ref('runs.case_names')}) as name(value)
-        where name.value ilike ${pattern}
-      )`,
-    );
+    base = base.where(sql<boolean>`${sql.ref('runs.case_names')}::text ilike ${pattern}`);
   }
 
   // 与列表「通过/失败」列同源：通过 = 有判定且无失败；失败 = 存在失败判定
@@ -301,7 +321,7 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
   const [countRow, rows] = await Promise.all([
     base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),
     base
-      .selectAll()
+      .select(RUN_COLUMNS)
       .orderBy('created_at', 'desc')
       .limit(query.pageSize)
       .offset(offsetOf(query))
@@ -332,7 +352,11 @@ export async function listRuns(db: Kysely<Database>, query: RunListQuery): Promi
 }
 
 export async function getRun(db: Kysely<Database>, id: string): Promise<RunRow> {
-  const row = await db.selectFrom('runs').selectAll().where('id', '=', id).executeTakeFirst();
+  const row = await db
+    .selectFrom('runs')
+    .select(RUN_COLUMNS)
+    .where('id', '=', id)
+    .executeTakeFirst();
   if (!row) throw notFound('运行不存在');
   return row;
 }

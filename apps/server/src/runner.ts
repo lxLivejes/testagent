@@ -286,7 +286,7 @@ class Runner {
         settleOutcome({ code, signal, error: null });
       });
 
-      // 运行期间轮询取消状态：用户取消要尽快杀掉子进程组，不能等整体超时（可能几小时）
+      // 运行期间每 2 秒轮询取消状态：用户取消要尽快杀掉子进程组，又不过度占用 DB 连接
       cancelWatch = setInterval(() => {
         if (settled) {
           stopCancelWatch();
@@ -303,7 +303,7 @@ class Runner {
             }
           })
           .catch(() => {});
-      }, 1000);
+      }, 2000);
       cancelWatch.unref?.();
 
       const cancelled = false;
