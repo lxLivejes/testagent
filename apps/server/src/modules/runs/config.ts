@@ -264,8 +264,9 @@ const behavior = ${JSON.stringify(behavior)};
 const abstainPatterns = ${JSON.stringify(abstainPatterns)};
 const res = context.providerResponse || {};
 const out = String(res.output ?? context.output ?? '');
-const hit = forbidden.concat(notContains).find((f) => out.includes(f));
-if (hit) return { pass: false, score: 0, reason: '出现禁用词：' + hit };
+// 去重：旧数据可能同时存在 forbidden 与 expected_script_not_contains
+const hits = Array.from(new Set(forbidden.concat(notContains))).filter((f) => out.includes(f));
+if (hits.length) return { pass: false, score: 0, reason: '出现禁用词：' + hits.join('、') };
 const missing = contains.filter((x) => !out.includes(x));
 if (missing.length) return { pass: false, score: 0, reason: '缺少必须包含：' + missing.join('、') };
 if (behavior === 'abstain') {

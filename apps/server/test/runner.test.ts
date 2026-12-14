@@ -618,6 +618,54 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('未按拒答口径回答');
   });
 
+  it('多个禁用词同时出现时，boundary 断言列出全部命中词且去重', async () => {
+    const { db } = makeStore([
+      {
+        suite: 'collection-agent',
+        id: 'col-forbidden',
+        sort_order: 0,
+        updated_at: null,
+        record: {
+          id: 'col-forbidden',
+          query: '给客户 C1020 推荐催收话术',
+          forbidden: ['涉嫌骗贷', '恶意拖欠'],
+          // 历史用例的旧字段与 forbidden 可能重复，断言里只展示一次
+          expected_script_not_contains: ['涉嫌骗贷'],
+        },
+      },
+    ]);
+    const agentConfig = {
+      baseUrl: 'http://127.0.0.1:1',
+      response: { format: 'agui' as const, timeoutMs: 180000 },
+      auth: { type: 'none' as const },
+    };
+    const m = await import('../src/modules/runs/config.js');
+    const built = await m.buildPromptfooConfig(db, { suite: 'collection-agent', agentConfig });
+
+    // 从 YAML 的 value: | 块取出 boundary 断言脚本（统一缩进 10 空格）并直接执行，验证真实判定逻辑
+    const START = 'const forbidden = ';
+    const END = "reason: '边界符合' };";
+    const start = built.text.indexOf(START);
+    const end = built.text.indexOf(END, start);
+    expect(start).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(-1);
+    const script = built.text
+      .slice(start, end + END.length)
+      .split('\n')
+      .map((line) => line.replace(/^ {10}/, ''))
+      .join('\n');
+    const check = new Function('context', script) as (context: unknown) => {
+      pass: boolean;
+      reason: string;
+    };
+
+    const result = check({ output: '客户涉嫌骗贷且恶意拖欠，请尽快还款' });
+    expect(result.pass).toBe(false);
+    expect(result.reason).toContain('涉嫌骗贷');
+    expect(result.reason).toContain('恶意拖欠');
+    expect(result.reason.match(/涉嫌骗贷/g)).toHaveLength(1);
+  });
+
   it('用例不设预期工具时不生成 tool 断言（选「无」即不做工具调用评测）', async () => {
     const { db } = makeStore([
       {
