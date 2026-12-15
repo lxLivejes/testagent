@@ -464,7 +464,15 @@ class RecordingRunDriver implements Driver {
         const max = rows.reduce((acc, row) => Math.max(acc, row.sort_order), -1);
         return { rows: [{ max: rows.length ? max : null }] };
       }
-      rows.sort((a, b) => a.suite.localeCompare(b.suite) || a.sort_order - b.sort_order);
+      // 用例列表：updated_at 倒序（空值最后），同时间戳按 suite / 顺序 / id 兜底
+      rows.sort((a, b) => {
+        const aTime = a.updated_at ? a.updated_at.getTime() : -Infinity;
+        const bTime = b.updated_at ? b.updated_at.getTime() : -Infinity;
+        if (aTime !== bTime) return bTime - aTime;
+        return (
+          a.suite.localeCompare(b.suite) || a.sort_order - b.sort_order || a.id.localeCompare(b.id)
+        );
+      });
       const limitMatch = compiled.sql.match(/limit \$(\d+)/i);
       const offsetMatch = compiled.sql.match(/offset \$(\d+)/i);
       const limit = limitMatch

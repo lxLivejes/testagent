@@ -231,6 +231,36 @@ describe('P8 执行器', () => {
     expect(outcome.analysis?.engineVersion).toBe('p8-exec');
   });
 
+  it('读取已保存权重并快照进 analysis', async () => {
+    const store = makeStore();
+    store.settings!.push({
+      key: 'eval.weights',
+      value: { facts: 40, reference: 20, boundary: 10, tool: 0 },
+      updated_at: new Date(),
+    });
+    const db = makeFakeRunDb(store);
+    setPiClientForTests({
+      listEnvironments: async () => [],
+      p8ExecBatch: vi.fn(async (input: P8ExecBatchInput) => resultFor(input, 'PASSED')),
+      paramQuery: vi.fn(async () => scriptResult()),
+    });
+
+    const outcome = await executeP8Run({
+      db,
+      run: makeRun({ case_ids: ['c1'] }),
+      agentConfig: agentConfig(),
+      writer: makeWriter(),
+      isCancelled: async () => false,
+    });
+
+    expect(outcome.analysis?.weights).toEqual({
+      facts: 40,
+      reference: 20,
+      boundary: 10,
+      tool: 0,
+    });
+  });
+
   it('配置话术环境时 param-query 用它，p8-exec 仍用执行环境', async () => {
     const db = makeFakeRunDb(makeStore());
     const execEnvs: string[] = [];

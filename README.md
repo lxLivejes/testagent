@@ -88,3 +88,11 @@ AG-UI 与对话 SSE provider 共用 `providers/judge.js` 的 LLM judge，优先�
 judge 的系统提示词可在页面「配置管理 → 提示词配置」修改，存 `app_settings`（key = `judge.prompt`）；
 运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
 该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
+
+### 质量分权重
+
+质量分四维权重（facts 25 / reference 25 / boundary 10 / tool 5）可在页面「配置管理 → 权重配置」覆盖，
+存 `app_settings`（key = `eval.weights`）。用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均；
+未配置的维度按剩余权重归一化。保存后只影响新运行：运行完成时 Runner 把当时的权重快照进 `runs.analysis`，
+历史运行详情与趋势按快照回放，不随配置变化；旧运行没有该字段时回退内置默认。
+P0–P3 严重度权重（加权通过率）保持内置口径，不在此配置。

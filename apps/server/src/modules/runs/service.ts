@@ -15,7 +15,12 @@ import type {
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { conflict, notFound } from '../../errors.js';
 import { getBaseline, toBaselineSummary } from '../baselines/service.js';
-import { analyzePromptfooResult, compareAnalysis, type AnalysisResult } from './analysis.js';
+import {
+  analyzePromptfooResult,
+  compareAnalysis,
+  snapshotWeightsOf,
+  type AnalysisResult,
+} from './analysis.js';
 import { caseSetIdOfRun, listSuiteCases } from './config.js';
 
 /** 运行读写的公共列；analysis 大 JSONB 仅趋势接口读取，列表/详情不加载 */
@@ -512,6 +517,19 @@ export interface RunAnalysisView {
   comparison: RunComparison | null;
 }
 
+/** 运行完成时快照的质量维度权重；历史运行没有该字段，回退内置默认口径 */
+async function getRunWeights(
+  db: Kysely<Database>,
+  id: string,
+): Promise<Record<string, number> | undefined> {
+  const row = await db
+    .selectFrom('runs')
+    .select('analysis')
+    .where('id', '=', id)
+    .executeTakeFirst();
+  return snapshotWeightsOf(row?.analysis);
+}
+
 /** 读取结果并按 suite 计算维度分，附带基线摘要与逐条对比（分析层，不落库） */
 export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<RunAnalysisView> {
   const run = await getRun(db, id);
@@ -525,7 +543,9 @@ export async function getRunAnalysis(db: Kysely<Database>, id: string): Promise<
     (result as Record<string, unknown>).kind === 'p8'
       ? ((result as Record<string, unknown>).analysis ?? { results: [] })
       : result;
-  const analysis = analyzePromptfooResult(analysisSource, suite);
+  // 回放运行时快照的权重，配置改动不影响历史运行的详情分数
+  const weights = await getRunWeights(db, id);
+  const analysis = analyzePromptfooResult(analysisSource, suite, weights);
 
   const baselineRow = suite ? await getBaseline(db, suite) : null;
   const baselineRecord = baselineRow

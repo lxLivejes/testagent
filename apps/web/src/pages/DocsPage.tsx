@@ -5,7 +5,8 @@
  * 内容与后端实现保持一致，涉及以下位置，行为变化时同步本页：
  * - Agent 配置字段：apps/web/src/components/AgentConfigPanel.tsx
  * - 用例字段与断言：apps/server/src/modules/runs/config.ts
- * - 质量分权重：apps/server/src/modules/runs/analysis.ts（QUALITY_WEIGHTS）
+ * - 质量分权重：apps/server/src/modules/runs/analysis.ts（QUALITY_WEIGHTS），
+ *   可在「配置管理 → 权重配置」中覆盖（app_settings key eval.weights）；运行完成时快照进 runs.analysis
  * 页面不请求接口，纯展示，因此不走 TanStack Query。
  */
 import { ArrowDownOutlined } from '@ant-design/icons';
@@ -77,9 +78,10 @@ function Line({ children }: { children: ReactNode }) {
   );
 }
 
+const ARROW_COLOR = '#722ed1';
+
 /** 箭头连接线：竖线 + 箭头，label 用于标注分支语义 */
 function Arrow({ label }: { label?: string }) {
-  const { token } = theme.useToken();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
       {label ? (
@@ -87,17 +89,14 @@ function Arrow({ label }: { label?: string }) {
           {label}
         </Text>
       ) : null}
-      <div style={{ width: 2, height: 14, background: token.colorBorder }} />
-      <ArrowDownOutlined
-        style={{ fontSize: 10, color: token.colorTextQuaternary, marginTop: -3 }}
-      />
+      <div style={{ width: 2, height: 14, background: ARROW_COLOR }} />
+      <ArrowDownOutlined style={{ fontSize: 10, color: ARROW_COLOR, marginTop: -3 }} />
     </div>
   );
 }
 
 /** 两个并列节点汇聚成一条向下的线 */
 function MergeArrow() {
-  const { token } = theme.useToken();
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%' }}>
       <div
@@ -105,16 +104,14 @@ function MergeArrow() {
           width: '50%',
           height: 10,
           boxSizing: 'border-box',
-          borderTop: `2px solid ${token.colorBorder}`,
-          borderLeft: `2px solid ${token.colorBorder}`,
-          borderRight: `2px solid ${token.colorBorder}`,
+          borderTop: `2px solid ${ARROW_COLOR}`,
+          borderLeft: `2px solid ${ARROW_COLOR}`,
+          borderRight: `2px solid ${ARROW_COLOR}`,
           borderRadius: '8px 8px 0 0',
         }}
       />
-      <div style={{ width: 2, height: 10, background: token.colorBorder }} />
-      <ArrowDownOutlined
-        style={{ fontSize: 10, color: token.colorTextQuaternary, marginTop: -3 }}
-      />
+      <div style={{ width: 2, height: 10, background: ARROW_COLOR }} />
+      <ArrowDownOutlined style={{ fontSize: 10, color: ARROW_COLOR, marginTop: -3 }} />
     </div>
   );
 }
@@ -314,6 +311,7 @@ interface WeightRow {
   key: string;
   dimension: string;
   metric: string;
+  /** 内置默认权重；当前生效值可在「配置管理 → 权重配置」覆盖 */
   weight: number;
   rule: string;
 }
@@ -368,6 +366,10 @@ export default function DocsPage() {
           <li>通过率 = 通过次数 / 总次数；质量分 = 已产生分数用例的均值。</li>
           <li>未配置的维度按剩余权重归一化，不按 0 分拉低质量分。</li>
           <li>运行摘要另含 P95 延迟、token 消耗与失败原因；人工通过率单独统计。</li>
+          <li>
+            下表为内置默认权重，可在「配置管理 →
+            权重配置」覆盖；保存后只影响新运行，运行完成时会快照当时的权重，历史运行详情不随配置变化。
+          </li>
         </ul>
         <Table<WeightRow>
           style={{ marginTop: 12 }}

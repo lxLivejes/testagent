@@ -188,8 +188,11 @@ export async function listCases(
     base.select((eb) => eb.fn.countAll().as('count')).executeTakeFirst(),
     base
       .selectAll()
+      // 最近更新的用例排在前面；更新时间缺失的历史数据排最后，并保留原 suite/顺序兜底
+      .orderBy(sql`${sql.ref('updated_at')} desc nulls last`)
       .orderBy('suite', 'asc')
       .orderBy('sort_order', 'asc')
+      .orderBy('id', 'asc')
       .limit(query.pageSize)
       .offset(offsetOf(query))
       .execute(),

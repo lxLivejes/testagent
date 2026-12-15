@@ -64,6 +64,85 @@ describe('配置接口：LLM judge 提示词', () => {
   });
 });
 
+describe('配置接口：质量分维度权重', () => {
+  let store: RunFakeStore;
+  let app: Awaited<ReturnType<typeof buildApp>>;
+
+  beforeAll(async () => {
+    store = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('未保存时返回内置默认权重', async () => {
+    const res = await app.inject({ method: 'GET', url: '/api/settings/weights' });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({
+      success: true,
+      data: {
+        weights: { facts: 25, reference: 25, boundary: 10, tool: 5 },
+        isDefault: true,
+        updatedAt: null,
+      },
+    });
+  });
+
+  it('权重之和为零返回 VALIDATION_ERROR', async () => {
+    const res = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/weights',
+      payload: { facts: 0, reference: 0, boundary: 0, tool: 0 },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe('VALIDATION_ERROR');
+    expect(res.json().message).toContain('权重之和');
+  });
+
+  it('负数与小数权重返回 VALIDATION_ERROR', async () => {
+    const negative = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/weights',
+      payload: { facts: -1, reference: 25, boundary: 10, tool: 5 },
+    });
+    expect(negative.statusCode).toBe(400);
+    expect(negative.json().message).toContain('负');
+
+    const decimal = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/weights',
+      payload: { facts: 25.5, reference: 25, boundary: 10, tool: 5 },
+    });
+    expect(decimal.statusCode).toBe(400);
+    expect(decimal.json().message).toContain('整数');
+  });
+
+  it('保存自定义权重后生效，删除后恢复默认', async () => {
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/weights',
+      payload: { facts: 40, reference: 20, boundary: 10, tool: 0 },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().data).toMatchObject({
+      weights: { facts: 40, reference: 20, boundary: 10, tool: 0 },
+      isDefault: false,
+    });
+
+    const read = await app.inject({ method: 'GET', url: '/api/settings/weights' });
+    expect(read.json().data.weights).toEqual({ facts: 40, reference: 20, boundary: 10, tool: 0 });
+
+    const reset = await app.inject({ method: 'DELETE', url: '/api/settings/weights' });
+    expect(reset.json().data).toMatchObject({
+      weights: { facts: 25, reference: 25, boundary: 10, tool: 5 },
+      isDefault: true,
+    });
+    expect(store.settings).toEqual([]);
+  });
+});
+
 describe('配置接口：P8 交易配置', () => {
   it('保存、读取与清除全局交易配置', async () => {
     const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };

@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import type { BaselineDiff, BaselineDiffStatus, RunComparison } from '@testagent/shared';
+import {
+  DEFAULT_QUALITY_WEIGHTS,
+  type BaselineDiff,
+  type BaselineDiffStatus,
+  type RunComparison,
+} from '@testagent/shared';
 import { isExecutionErrorRow } from './result.js';
 
 /**
@@ -15,14 +20,6 @@ const SEVERITY_RANK: Record<string, number> = { P0: 0, P1: 1, P2: 2, P3: 3 };
 /** 任务完成度按严重级别加权：P0 不完成比 P2 不完成严重得多 */
 const SEVERITY_WEIGHTS: Record<string, number> = { P0: 5, P1: 3, P2: 1, P3: 1 };
 
-/** 对话评测的默认权重；新评测集没有单独配置时沿用内置 collection-agent 口径 */
-const DEFAULT_QUALITY_WEIGHTS: Record<string, number> = {
-  facts: 25,
-  reference: 25,
-  boundary: 10,
-  tool: 5,
-};
-
 /** 质量维度权重；metric 名称与 config.ts 生成的断言保持一致 */
 export const QUALITY_WEIGHTS: Record<string, Record<string, number>> = {
   'collection-agent': DEFAULT_QUALITY_WEIGHTS,
@@ -32,6 +29,21 @@ type Json = Record<string, unknown>;
 
 function isObject(value: unknown): value is Json {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * 从 runs.analysis 快照读取运行时权重，详情页与基线回放共用。
+ * 只保留非负有限数值；空对象或脏数据返回 undefined，回退内置默认口径。
+ */
+export function snapshotWeightsOf(analysis: unknown): Record<string, number> | undefined {
+  if (!isObject(analysis)) return undefined;
+  const weights = analysis.weights;
+  if (!isObject(weights)) return undefined;
+  const entries = Object.entries(weights).filter(
+    (entry): entry is [string, number] =>
+      typeof entry[1] === 'number' && Number.isFinite(entry[1]) && entry[1] >= 0,
+  );
+  return entries.length ? Object.fromEntries(entries) : undefined;
 }
 
 function text(value: unknown, fallback = ''): string {
@@ -274,7 +286,11 @@ function weightOf(severity: string): number {
   return SEVERITY_WEIGHTS[severity] ?? 1;
 }
 
-export function analyzePromptfooResult(result: unknown, suiteOverride?: string): AnalysisResult {
+export function analyzePromptfooResult(
+  result: unknown,
+  suiteOverride?: string,
+  weightsOverride?: Record<string, number>,
+): AnalysisResult {
   const rows = rowsOf(result);
   const root =
     isObject(result) && isObject(result.results) ? result.results : isObject(result) ? result : {};
@@ -542,7 +558,8 @@ export function analyzePromptfooResult(result: unknown, suiteOverride?: string):
     cases.find((c) => c.suite)?.suite ||
     (cases.some((c) => c.metrics.evidence || c.metrics.filters) ? 'retrieval' : 'answer');
 
-  const weights = QUALITY_WEIGHTS[suite] ?? DEFAULT_QUALITY_WEIGHTS;
+  // 配置覆盖优先（运行时快照回放），否则按 suite 内置口径
+  const weights = weightsOverride ?? QUALITY_WEIGHTS[suite] ?? DEFAULT_QUALITY_WEIGHTS;
   const metricNames = new Set<string>();
   for (const item of cases) for (const name of Object.keys(item.metrics)) metricNames.add(name);
   const byMetric: Record<string, number | null> = {};

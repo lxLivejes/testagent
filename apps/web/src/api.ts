@@ -18,6 +18,8 @@ import type {
   P8DealSettings,
   P8RunResultView,
   PiEnvironmentList,
+  QualityWeightsSettings,
+  QualityWeightsSettingsInput,
   Run,
   RunAnalysisResponse,
   RunStreamsResponse,
@@ -177,6 +179,15 @@ export const api = {
       body: JSON.stringify(input),
     }),
   resetP8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal', { method: 'DELETE' }),
+
+  weightsSettings: () => request<QualityWeightsSettings>('/api/settings/weights'),
+  saveWeightsSettings: (input: QualityWeightsSettingsInput) =>
+    request<QualityWeightsSettings>('/api/settings/weights', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetWeightsSettings: () =>
+    request<QualityWeightsSettings>('/api/settings/weights', { method: 'DELETE' }),
 
   caseSets: () => request<CaseSet[]>('/api/case-sets'),
   createCaseSet: (input: CreateCaseSetInput) =>

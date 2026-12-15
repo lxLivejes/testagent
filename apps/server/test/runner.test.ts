@@ -251,6 +251,30 @@ describe('Promptfoo Runner', () => {
     expect(logged()).toBe(true);
   });
 
+  it('运行完成时把已保存的权重快照进 analysis，历史运行不随配置变化', async () => {
+    const { db, store } = makeStore();
+    store.settings = [
+      {
+        key: 'eval.weights',
+        value: { facts: 40, reference: 20, boundary: 10, tool: 0 },
+        updated_at: new Date(),
+      },
+    ];
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-weights'));
+    runner.submit('run-weights');
+    expect(await waitForStatus(db, 'run-weights')).toBe('succeeded');
+
+    const finished = await db
+      .selectFrom('runs')
+      .selectAll()
+      .where('id', '=', 'run-weights')
+      .executeTakeFirst();
+    expect(finished?.analysis).toMatchObject({
+      weights: { facts: 40, reference: 20, boundary: 10, tool: 0 },
+    });
+  });
+
   it('断言失败：运行仍为执行完成，失败条数写入说明与 summary', async () => {
     const FAIL_RESULT = {
       summary: { total: 3, passed: 2, failed: 1, errors: 0, passRate: 2 / 3 },

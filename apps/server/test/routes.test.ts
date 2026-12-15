@@ -553,6 +553,99 @@ describe('运行接口契约（fake db）', () => {
     expect(removed.json().data.type).toBe('collection-agent');
   });
 
+  it('运行详情与基线回放按快照权重计算，脏快照回退内置默认', async () => {
+    const weightsResult = {
+      results: {
+        version: '0.127.0',
+        results: [
+          {
+            success: true,
+            testCase: {
+              metadata: {
+                id: 'col-1',
+                suite: 'collection-agent',
+                severity: 'P0',
+                tags: ['collection-agent'],
+              },
+            },
+            response: { metadata: { judge: { score: 0.9 } } },
+            gradingResult: {
+              componentResults: [
+                { score: 0.5, assertion: { type: 'javascript', metric: 'facts' } },
+                { score: 0.9, assertion: { type: 'javascript', metric: 'reference' } },
+                { score: 1, assertion: { type: 'javascript', metric: 'boundary' } },
+                { score: 1, assertion: { type: 'javascript', metric: 'tool' } },
+              ],
+            },
+          },
+        ],
+      },
+    };
+    const baseRun = {
+      type: 'collection-agent',
+      status: 'succeeded',
+      note: '',
+      agent_id: null,
+      repeat: 1,
+      exit_code: 0,
+      case_ids: [],
+      engine: 'promptfoo',
+      summary: null,
+      error: null,
+      created_at: new Date(),
+      updated_at: new Date(),
+      started_at: null,
+      finished_at: null,
+    };
+    store.runs.push(
+      {
+        ...baseRun,
+        id: 'run-weights-snap',
+        seq: 30,
+        analysis: { weights: { facts: 40, reference: 10, boundary: 10, tool: 0 } },
+      },
+      {
+        ...baseRun,
+        id: 'run-weights-dirty',
+        seq: 31,
+        analysis: { weights: { facts: '40', reference: -1 } },
+      },
+    );
+    (store.runResults ??= []).push(
+      { run_id: 'run-weights-snap', result: weightsResult, created_at: new Date() },
+      { run_id: 'run-weights-dirty', result: weightsResult, created_at: new Date() },
+    );
+
+    // 快照权重 40/10/10/0：(0.5*40 + 0.9*10 + 1*10 + 1*0) / 60 = 65
+    const detail = await app.inject({ method: 'GET', url: '/api/runs/run-weights-snap/analysis' });
+    expect(detail.statusCode).toBe(200);
+    expect(detail.json().data.analysis.summary.score).toBe(65);
+
+    // 基线快照必须与详情页同口径
+    const created = await app.inject({
+      method: 'POST',
+      url: '/api/runs/run-weights-snap/baseline',
+    });
+    expect(created.statusCode).toBe(200);
+    const baseline = await app.inject({ method: 'GET', url: '/api/baselines/collection-agent' });
+    expect(baseline.json().data.record.summary.score).toBe(65);
+
+    // 脏快照按缺省权重 25/25/10/5 回放：(0.5*25 + 0.9*25 + 1*10 + 1*5) / 65 = 76.9
+    const dirty = await app.inject({ method: 'GET', url: '/api/runs/run-weights-dirty/analysis' });
+    expect(dirty.json().data.analysis.summary.score).toBe(76.9);
+
+    const removed = await app.inject({ method: 'DELETE', url: '/api/baselines/collection-agent' });
+    expect(removed.statusCode).toBe(200);
+
+    // 清理带 analysis 快照的运行，避免后续趋势断言看到测试数据
+    store.runs = store.runs.filter(
+      (row) => row.id !== 'run-weights-snap' && row.id !== 'run-weights-dirty',
+    );
+    store.runResults = store.runResults?.filter(
+      (row) => row.run_id !== 'run-weights-snap' && row.run_id !== 'run-weights-dirty',
+    );
+  });
+
   it('请求与流式输出接口返回 provider 记录的请求与原始流', async () => {
     store.runs.push({
       id: 'run-streams',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
@@ -144,6 +144,34 @@ function attemptReasonText(attempt: RunAnalysisAttempt): string {
   return parts.size ? Array.from(parts).join('；') : '-';
 }
 
+/**
+ * 原因文本渲染：boundary 断言的「出现禁用词：词A、词B」「缺少必须包含：词A、词B」中，
+ * 冒号后的词表标红提醒，标签前缀与该条之外的文本维持原色。
+ * 词表只延伸到条目结束（遇「；」或串尾），避免串红同格其他维度的说明。
+ */
+function renderReasonText(text: string) {
+  if (text === '-') return text;
+  const segments: ReactNode[] = [];
+  const pattern = /(出现禁用词|缺少必须包含)：([^；]*)/g;
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > cursor) segments.push(text.slice(cursor, match.index));
+    // 标签维持原色，仅词表标红
+    segments.push(`${match[1]}：`);
+    segments.push(
+      <Typography.Text key={key++} type="danger">
+        {match[2]}
+      </Typography.Text>,
+    );
+    cursor = match.index + match[0].length;
+  }
+  if (cursor === 0) return text;
+  if (cursor < text.length) segments.push(text.slice(cursor));
+  return segments;
+}
+
 interface ScoreBreakdownRow {
   name: string;
   dimension: number | null;
@@ -155,9 +183,10 @@ interface ScoreBreakdownRow {
 /** 复刻旧项目 openScoreBreakdown：按存在的维度重新归一化后计算 0–100 总分 */
 function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, number>) {
   const names = Object.keys(weights);
+  // 权重为 0 的维度不参与归一化：否则仅剩零权重维度时 weightSum 为 0 会算出 NaN
   const available = names.filter((name) => {
     const value = row.metrics[name];
-    return typeof value === 'number' && Number.isFinite(value);
+    return typeof value === 'number' && Number.isFinite(value) && weights[name]! > 0;
   });
   const weightSum = available.reduce((sum, name) => sum + weights[name]!, 0);
   const weightedSum = available.reduce(
@@ -166,14 +195,16 @@ function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, numbe
   );
   const total = weightSum ? (weightedSum / weightSum) * 100 : null;
   const rows: ScoreBreakdownRow[] = names.map((name) => {
-    const has = available.includes(name);
-    const value = row.metrics[name] as number | null;
+    const raw = row.metrics[name];
+    const hasMetric = typeof raw === 'number' && Number.isFinite(raw);
+    const value = raw as number | null;
     const weight = weights[name]!;
     return {
       name,
-      dimension: has ? (value as number) * 100 : null,
+      dimension: hasMetric ? (value as number) * 100 : null,
       weight,
-      contribution: has ? (((value as number) * weight) / weightSum) * 100 : null,
+      contribution:
+        hasMetric && weightSum ? (((value as number) * weight) / weightSum) * 100 : null,
       reason: row.metricReasons?.[name]?.join('；') || '-',
     };
   });
@@ -761,7 +792,9 @@ export default function RunsPage() {
       width: 300,
       render: (_value: unknown, row: AnalysisRow) => (
         <div style={{ whiteSpace: 'normal', wordBreak: 'break-word', overflowWrap: 'anywhere' }}>
-          {row.kind === 'attempt' ? attemptReasonText(row.attempt) : caseReasonText(row.caseItem)}
+          {renderReasonText(
+            row.kind === 'attempt' ? attemptReasonText(row.attempt) : caseReasonText(row.caseItem),
+          )}
         </div>
       ),
     },
@@ -808,7 +841,15 @@ export default function RunsPage() {
     { title: '维度', dataIndex: 'metric', width: 100 },
     { title: '权重', dataIndex: 'weight', width: 70 },
     { title: '得分', dataIndex: 'score', width: 80 },
-    { title: '说明', dataIndex: 'reason' },
+    {
+      title: '说明',
+      dataIndex: 'reason',
+      render: (value: string) => (
+        <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+          {renderReasonText(value)}
+        </div>
+      ),
+    },
   ];
 
   const metricRows = (
@@ -1145,9 +1186,7 @@ export default function RunsPage() {
             ) : ['queued', 'running'].includes(detail.data.status) ? null : (
               <Tag>待人工判定</Tag>
             )}
-            {p8Result.data ? (
-              <P8ResultPanel key={detail.data.id} result={p8Result.data} />
-            ) : null}
+            {p8Result.data ? <P8ResultPanel key={detail.data.id} result={p8Result.data} /> : null}
             {analysisData ? (
               <Space direction="vertical" style={{ width: '100%' }} size="small">
                 <Space wrap align="center">
@@ -1306,7 +1345,7 @@ export default function RunsPage() {
                           dataIndex: 'reason',
                           render: (value: string) => (
                             <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
-                              {value}
+                              {renderReasonText(value)}
                             </div>
                           ),
                         },

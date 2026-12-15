@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { analyzePromptfooResult, compareAnalysis } from '../src/modules/runs/analysis.js';
+import {
+  analyzePromptfooResult,
+  compareAnalysis,
+  snapshotWeightsOf,
+} from '../src/modules/runs/analysis.js';
 
 interface RowOptions {
   id: string;
@@ -105,6 +109,66 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.quality.weights).toEqual({ facts: 25, reference: 25, boundary: 10, tool: 5 });
     expect(analysis.summary.score).toBe(76.9);
     expect(analysis.summary.citationAccuracy).toBe(1);
+  });
+
+  it('权重覆盖优先于 suite 内置口径，质量输出记录生效权重', () => {
+    const result = wrap([
+      makeRow({
+        id: 'chat-1',
+        metrics: { tool: 1, facts: 0.5, boundary: 1, reference: 0.9 },
+      }),
+    ]);
+
+    // 运行时快照回放 / 配置覆盖：facts 40 / reference 10 / boundary 10 / tool 0
+    const analysis = analyzePromptfooResult(result, 'chat-set-1', {
+      facts: 40,
+      reference: 10,
+      boundary: 10,
+      tool: 0,
+    });
+
+    // (0.5*40 + 0.9*10 + 1*10 + 1*0) / 60 = 0.65 → 65
+    expect(analysis.summary.score).toBe(65);
+    expect(analysis.quality.weights).toEqual({ facts: 40, reference: 10, boundary: 10, tool: 0 });
+  });
+
+  it('零权重维度在归一化时被剔除，全部权重为零时分数为 null', () => {
+    const result = wrap([
+      makeRow({ id: 'chat-1', metrics: { tool: 1, facts: 0.5, boundary: 1, reference: 0.9 } }),
+    ]);
+
+    // 只有 facts 与 reference 参与聚合，tool/boundary 权重为零按缺失归一化
+    const analysis = analyzePromptfooResult(result, 'chat-set-1', {
+      facts: 30,
+      reference: 10,
+      boundary: 0,
+      tool: 0,
+    });
+    // (0.5*30 + 0.9*10) / 40 = 0.6 → 60
+    expect(analysis.summary.score).toBe(60);
+
+    const allZero = analyzePromptfooResult(result, 'chat-set-1', {
+      facts: 0,
+      reference: 0,
+      boundary: 0,
+      tool: 0,
+    });
+    expect(allZero.summary.score).toBeNull();
+    expect(allZero.summary.qualityScore).toBeNull();
+  });
+
+  it('快照权重归一：脏数据与空对象回退 undefined，非负数保留', () => {
+    expect(snapshotWeightsOf(null)).toBeUndefined();
+    expect(snapshotWeightsOf({})).toBeUndefined();
+    expect(snapshotWeightsOf({ weights: {} })).toBeUndefined();
+    expect(
+      snapshotWeightsOf({ weights: { facts: '40', reference: -1, boundary: NaN, tool: Infinity } }),
+    ).toBeUndefined();
+    expect(
+      snapshotWeightsOf({
+        weights: { facts: 40, reference: 10, boundary: 0, tool: 0, extra: 'x' },
+      }),
+    ).toEqual({ facts: 40, reference: 10, boundary: 0, tool: 0 });
   });
 
   it('repeat 运行按轮次聚合质量分，供趋势图一轮一点', () => {

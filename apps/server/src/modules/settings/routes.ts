@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import {
   JudgePromptSettingsSchema,
   P8DealConfigSchema,
+  QualityWeightsSettingsSchema,
   ScriptQuerySettingsSchema,
   ScriptRulesSettingsSchema,
 } from '@testagent/shared';
@@ -9,14 +10,17 @@ import { ok } from '../../http.js';
 import {
   getJudgePromptSettings,
   getP8DealSettings,
+  getQualityWeightsSettings,
   getScriptQuerySettings,
   getScriptRulesSettings,
   resetJudgePromptSettings,
   resetP8DealSettings,
+  resetQualityWeightsSettings,
   resetScriptQuerySettings,
   resetScriptRulesSettings,
   saveJudgePromptSettings,
   saveP8DealSettings,
+  saveQualityWeightsSettings,
   saveScriptQuerySettings,
   saveScriptRulesSettings,
 } from './service.js';
@@ -60,4 +64,14 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
   });
 
   app.delete('/api/settings/p8-deal', async () => ok(await resetP8DealSettings(app.db)));
+
+  // 质量分维度权重：运行完成时快照进 runs.analysis，历史运行不随配置变化重算
+  app.get('/api/settings/weights', async () => ok(await getQualityWeightsSettings(app.db)));
+
+  app.put('/api/settings/weights', async (request) => {
+    const input = QualityWeightsSettingsSchema.parse(request.body);
+    return ok(await saveQualityWeightsSettings(app.db, input));
+  });
+
+  app.delete('/api/settings/weights', async () => ok(await resetQualityWeightsSettings(app.db)));
 }

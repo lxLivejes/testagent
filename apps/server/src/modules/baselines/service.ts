@@ -3,7 +3,11 @@ import type { Database } from '@testagent/db';
 import type { BaselineItem, BaselineSummary, Paginated } from '@testagent/shared';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
 import { notFound, validation } from '../../errors.js';
-import { analyzePromptfooResult, type AnalysisResult } from '../runs/analysis.js';
+import {
+  analyzePromptfooResult,
+  snapshotWeightsOf,
+  type AnalysisResult,
+} from '../runs/analysis.js';
 import { caseSetIdOfRun, listSuiteCases } from '../runs/config.js';
 
 export type BaselineRow = Selectable<Database['baselines']>;
@@ -126,7 +130,8 @@ export async function setBaseline(db: Kysely<Database>, runId: string): Promise<
     result && typeof result === 'object' && result.kind === 'p8'
       ? (result.analysis ?? { results: [] })
       : resultRow.result;
-  const analysis = analyzePromptfooResult(analysisSource, suite);
+  // 回放该运行快照的权重：基线分必须与运行详情页一致，配置改动不漂移
+  const analysis = analyzePromptfooResult(analysisSource, suite, snapshotWeightsOf(run.analysis));
   const agent = run.agent_id
     ? await db
         .selectFrom('agents')

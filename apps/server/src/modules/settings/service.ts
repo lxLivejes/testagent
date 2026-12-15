@@ -2,12 +2,17 @@ import type { Kysely } from 'kysely';
 import type { Database } from '@testagent/db';
 import {
   DEFAULT_JUDGE_PROMPT,
+  DEFAULT_QUALITY_WEIGHTS,
   P8DealConfigSchema,
+  QualityWeightsSettingsSchema,
   ScriptRulesSettingsSchema,
   type JudgePromptSettings,
   type JudgePromptSettingsInput,
   type P8DealConfig,
   type P8DealSettings,
+  type QualityWeights,
+  type QualityWeightsSettings,
+  type QualityWeightsSettingsInput,
   type ScriptQuerySettings,
   type ScriptQuerySettingsInput,
   type ScriptRulesInput,
@@ -20,7 +25,8 @@ import { parseScriptQuery } from '../script-query/parser.js';
  * - judge.prompt：LLM judge 提示词，未保存时回退内置默认值；
  * - p8.scriptQuery：P8 话术轮询 SQL；
  * - p8.scriptRules：全局话术词库（必须包含 / 禁止出现），仅作用例编辑时引用；
- * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联。
+ * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联；
+ * - eval.weights：质量分维度权重，运行完成时快照进 runs.analysis。
  */
 export const JUDGE_PROMPT_KEY = 'judge.prompt';
 
@@ -238,4 +244,60 @@ export async function resetP8DealSettings(db: Kysely<Database>): Promise<P8DealS
 /** P8 运行开始时读取交易配置；未配置返回 null，由执行器给出可读错误 */
 export async function getP8DealConfig(db: Kysely<Database>): Promise<P8DealConfig | null> {
   return (await getP8DealSettings(db)).config;
+}
+
+/* ── 质量分维度权重 ──────────────────────────────────────── */
+
+export const QUALITY_WEIGHTS_KEY = 'eval.weights';
+
+function savedWeights(value: unknown): QualityWeights | null {
+  // 历史配置或手工改坏的 JSON 一律当成未配置，避免运行期拿到半截结构
+  const parsed = QualityWeightsSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+export async function getQualityWeightsSettings(
+  db: Kysely<Database>,
+): Promise<QualityWeightsSettings> {
+  const row = await db
+    .selectFrom('app_settings')
+    .selectAll()
+    .where('key', '=', QUALITY_WEIGHTS_KEY)
+    .executeTakeFirst();
+  const weights = savedWeights(row?.value);
+  return {
+    weights: weights ?? { ...DEFAULT_QUALITY_WEIGHTS },
+    isDefault: !weights,
+    updatedAt: row ? row.updated_at.toISOString() : null,
+  };
+}
+
+export async function saveQualityWeightsSettings(
+  db: Kysely<Database>,
+  input: QualityWeightsSettingsInput,
+): Promise<QualityWeightsSettings> {
+  const value = QualityWeightsSettingsSchema.parse(input);
+  const now = new Date();
+  await db
+    .insertInto('app_settings')
+    .values({ key: QUALITY_WEIGHTS_KEY, value, updated_at: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value, updated_at: now }))
+    .execute();
+  return getQualityWeightsSettings(db);
+}
+
+/** 删除已保存的权重，恢复内置默认值 */
+export async function resetQualityWeightsSettings(
+  db: Kysely<Database>,
+): Promise<QualityWeightsSettings> {
+  await db.deleteFrom('app_settings').where('key', '=', QUALITY_WEIGHTS_KEY).execute();
+  return getQualityWeightsSettings(db);
+}
+
+/**
+ * 运行开始时取生效权重，传给 analyzePromptfooResult 并随 analysis 快照落库；
+ * 未配置返回内置默认值，历史运行详情与趋势不受后续修改影响。
+ */
+export async function getQualityWeights(db: Kysely<Database>): Promise<Record<string, number>> {
+  return (await getQualityWeightsSettings(db)).weights;
 }

@@ -754,6 +754,8 @@ export interface RunAnalysisSnapshot {
   caseStats: RunCaseStat[];
   /** 整次运行逐轮质量分（各用例该轮分数均值 ×100）；历史运行没有该字段 */
   roundScores?: Array<number | null>;
+  /** 本次运行使用的质量维度权重；历史运行没有该字段，查看时回退内置默认 */
+  weights?: Record<string, number>;
 }
 
 export interface TrendPoint {
@@ -883,6 +885,49 @@ export interface ScriptRulesSettings {
   mustContain: string[];
   forbidden: string[];
   configured: boolean;
+  updatedAt: string | null;
+}
+
+/* ── 评分维度权重（质量分） ────────────────────────────────── */
+
+/** 质量分四维权重：用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均 */
+export type QualityWeights = {
+  facts: number;
+  reference: number;
+  boundary: number;
+  tool: number;
+};
+
+/** 内置默认权重，供配置服务与评分分析共用，避免两处常量漂移 */
+export const DEFAULT_QUALITY_WEIGHTS: QualityWeights = {
+  facts: 25,
+  reference: 25,
+  boundary: 10,
+  tool: 5,
+};
+
+/**
+ * 质量分评分维度权重：用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均。
+ * 可在「配置管理 → 权重配置」中覆盖；P0–P3 严重度权重（加权通过率）保持内置不可配。
+ * 运行完成时把当时的权重快照进 runs.analysis，历史运行详情不受后续修改影响。
+ */
+export const QualityWeightsSettingsSchema = z
+  .object({
+    facts: z.number().int('权重必须是整数').min(0, '权重不能为负').max(100, '权重不能超过 100'),
+    reference: z.number().int('权重必须是整数').min(0, '权重不能为负').max(100, '权重不能超过 100'),
+    boundary: z.number().int('权重必须是整数').min(0, '权重不能为负').max(100, '权重不能超过 100'),
+    tool: z.number().int('权重必须是整数').min(0, '权重不能为负').max(100, '权重不能超过 100'),
+  })
+  .refine((weights) => weights.facts + weights.reference + weights.boundary + weights.tool > 0, {
+    message: '权重之和必须大于 0，否则无法计算质量分',
+  });
+
+export type QualityWeightsSettingsInput = z.input<typeof QualityWeightsSettingsSchema>;
+
+export interface QualityWeightsSettings {
+  /** 当前生效的四维权重：已保存值，未保存时为内置默认值 */
+  weights: QualityWeights;
+  isDefault: boolean;
   updatedAt: string | null;
 }
 

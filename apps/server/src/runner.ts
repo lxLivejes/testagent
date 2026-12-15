@@ -19,7 +19,7 @@ import {
   type ResultSummary,
 } from './modules/runs/result.js';
 import { buildRunCaseSnapshot, type RunRow } from './modules/runs/service.js';
-import { getJudgePrompt } from './modules/settings/service.js';
+import { getJudgePrompt, getQualityWeights } from './modules/settings/service.js';
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
@@ -196,6 +196,8 @@ class Runner {
     const agentConfig = (agent.config ?? {}) as AgentConfig | undefined;
     // 提示词属运行配置，经子进程环境注入，不写 YAML / 日志
     const judgePrompt = await getJudgePrompt(db);
+    // 权重在运行开始时读取并随 analysis 快照落库，改配置不影响历史运行
+    const qualityWeights = await getQualityWeights(db);
 
     const { text, providerLabel, selectedCaseIds, suiteCaseCount, timeoutMs } =
       await buildPromptfooConfig(db, {
@@ -386,7 +388,7 @@ class Runner {
       }
 
       // 分析摘要落库，趋势图与列表直接读取，不重算 result.json
-      const analysis = payload ? analyzePromptfooResult(payload, suite) : null;
+      const analysis = payload ? analyzePromptfooResult(payload, suite, qualityWeights) : null;
       const analysisSummary: RunAnalysisSnapshot | null = analysis
         ? {
             suite,
@@ -416,6 +418,8 @@ class Runner {
               attemptScores: item.attempts.map((attempt) => attempt.score),
             })),
             roundScores: analysis.summary.roundScores,
+            // 运行时权重快照：详情页 / 基线回放按此重算，历史运行不随配置变化
+            weights: analysis.quality.weights,
           }
         : null;
 

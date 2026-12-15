@@ -1,7 +1,21 @@
 import { useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App as AntdApp, Button, Form, Input, Popconfirm, Space, Tabs, Typography } from 'antd';
-import type { JudgePromptSettingsInput, ScriptQuerySettingsInput } from '@testagent/shared';
+import {
+  App as AntdApp,
+  Button,
+  Form,
+  Input,
+  InputNumber,
+  Popconfirm,
+  Space,
+  Tabs,
+  Typography,
+} from 'antd';
+import type {
+  JudgePromptSettingsInput,
+  QualityWeightsSettingsInput,
+  ScriptQuerySettingsInput,
+} from '@testagent/shared';
 import { api } from '../api';
 import AgentConfigPanel from '../components/AgentConfigPanel';
 import P8DealPanel from '../components/P8DealPanel';
@@ -310,6 +324,124 @@ function ScriptConfigPanel() {
   );
 }
 
+/** 质量分四维权重：保存后仅影响新运行，历史运行按完成时的快照回放 */
+const WEIGHT_DIMENSIONS = [
+  {
+    name: 'facts' as const,
+    label: '关键事实（facts）',
+    hint: '期望事实是否齐全、无编造',
+  },
+  {
+    name: 'reference' as const,
+    label: '话术一致性（reference）',
+    hint: 'LLM judge 对话术相似度的评分',
+  },
+  { name: 'boundary' as const, label: '边界（boundary）', hint: '是否出现禁止内容' },
+  { name: 'tool' as const, label: '工具调用（tool）', hint: '工具选择与参数是否正确' },
+];
+
+function WeightsPanel() {
+  const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
+  const [form] = Form.useForm<QualityWeightsSettingsInput>();
+
+  const settings = useQuery({
+    queryKey: ['weights-settings'],
+    queryFn: api.weightsSettings,
+    staleTime: 60_000,
+  });
+
+  useEffect(() => {
+    if (settings.data) form.setFieldsValue(settings.data.weights);
+  }, [settings.data, form]);
+
+  const save = useMutation({
+    mutationFn: (values: QualityWeightsSettingsInput) => api.saveWeightsSettings(values),
+    onSuccess: (data) => {
+      message.success('已保存权重，下一次运行生效');
+      queryClient.setQueryData(['weights-settings'], data);
+    },
+    onError: (error: Error) => message.error('保存权重失败：' + error.message),
+  });
+
+  const reset = useMutation({
+    mutationFn: () => api.resetWeightsSettings(),
+    onSuccess: (data) => {
+      message.success('已恢复内置默认权重');
+      form.setFieldsValue(data.weights);
+      queryClient.setQueryData(['weights-settings'], data);
+    },
+    onError: (error: Error) => message.error('恢复默认失败：' + error.message),
+  });
+
+  const updatedAt = settings.data?.updatedAt
+    ? new Date(settings.data.updatedAt).toLocaleString('zh-CN')
+    : '使用内置默认值';
+
+  return (
+    <>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        质量分口径：用例分 = Σ(维度分 × 权重) /
+        Σ权重（缺失维度按剩余权重归一化），总分为用例分平均。
+        保存后只影响新运行；运行完成时会快照当时的权重，历史运行详情与趋势不随配置变化。 P0–P3
+        严重度权重（加权通过率）保持内置口径，不在此配置。
+      </Typography.Paragraph>
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={(values) => {
+          // 四项之和为零时后端会 400，这里提前拦下并给出提示
+          if (values.facts + values.reference + values.boundary + values.tool <= 0) {
+            message.error('权重之和必须大于 0，否则无法计算质量分');
+            return;
+          }
+          save.mutate(values);
+        }}
+      >
+        {WEIGHT_DIMENSIONS.map((dimension) => (
+          <Form.Item
+            key={dimension.name}
+            name={dimension.name}
+            label={dimension.label}
+            extra={dimension.hint}
+            rules={[
+              { required: true, message: '权重不能为空' },
+              {
+                validator: (_rule, value: number | undefined) => {
+                  if (value === undefined || value === null) return Promise.resolve();
+                  if (!Number.isInteger(value)) return Promise.reject('权重必须是整数');
+                  if (value < 0 || value > 100) return Promise.reject('权重范围为 0–100');
+                  return Promise.resolve();
+                },
+              },
+            ]}
+          >
+            <InputNumber min={0} max={100} step={1} precision={0} style={{ width: 160 }} />
+          </Form.Item>
+        ))}
+        <Typography.Paragraph type="secondary" style={{ marginBottom: 0 }}>
+          {`当前状态：${updatedAt}`}
+        </Typography.Paragraph>
+        <Space>
+          <Button type="primary" htmlType="submit" loading={save.isPending}>
+            保存
+          </Button>
+          <Popconfirm
+            title="恢复内置默认权重？"
+            description="将恢复为 facts 25 / reference 25 / boundary 10 / tool 5，只影响之后的新运行。"
+            okText="恢复默认"
+            onConfirm={() => reset.mutate()}
+          >
+            <Button loading={reset.isPending} disabled={settings.data?.isDefault}>
+              恢复默认
+            </Button>
+          </Popconfirm>
+        </Space>
+      </Form>
+    </>
+  );
+}
+
 export default function SettingsPage() {
   return (
     <>
@@ -323,6 +455,7 @@ export default function SettingsPage() {
           { key: 'deal', label: '交易配置', children: <P8DealPanel /> },
           { key: 'script', label: '话术配置', children: <ScriptConfigPanel /> },
           { key: 'judge', label: '提示词配置', children: <JudgePromptPanel /> },
+          { key: 'weights', label: '权重配置', children: <WeightsPanel /> },
         ]}
       />
     </>

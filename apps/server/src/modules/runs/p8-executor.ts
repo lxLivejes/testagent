@@ -26,7 +26,7 @@ import {
 import type { RunLogWriter } from '../../log-writer.js';
 import { parseScriptQuery } from '../script-query/parser.js';
 import { pollScript } from '../script-query/service.js';
-import { getP8DealConfig, getScriptQuerySql } from '../settings/service.js';
+import { getP8DealConfig, getQualityWeights, getScriptQuerySql } from '../settings/service.js';
 import { analyzePromptfooResult } from './analysis.js';
 import type { RunRow } from './service.js';
 
@@ -302,6 +302,8 @@ function snapshotOf(
       attemptScores: item.attempts.map((attempt) => attempt.score),
     })),
     roundScores: analysis.summary.roundScores,
+    // 运行时权重快照：详情页 / 基线回放按此重算，历史运行不随配置变化
+    weights: analysis.quality.weights,
   };
 }
 
@@ -315,8 +317,12 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
   const client = getPiClient();
   if (!client) throw new Error('PI 未配置：请设置 PI_API_BASE_URL');
 
-  // 交易配置和话术 SQL 都是运行输入；没配 / 语法不对在动数据库之前就报出来
-  const [scriptSql, deal] = await Promise.all([getScriptQuerySql(db), getP8DealConfig(db)]);
+  // 交易配置、话术 SQL、质量权重都是运行输入；没配 / 语法不对在动数据库之前就报出来
+  const [scriptSql, deal, qualityWeights] = await Promise.all([
+    getScriptQuerySql(db),
+    getP8DealConfig(db),
+    getQualityWeights(db),
+  ]);
   if (!deal) {
     throw new Error('P8 交易配置未配置，请在「配置管理 → 交易配置」中设置');
   }
@@ -531,7 +537,8 @@ export async function executeP8Run(args: ExecuteP8Args): Promise<P8RunOutcome> {
   };
 
   const analysisSource = { results: analysisRows };
-  const analysisResult = analyzePromptfooResult(analysisSource, run.type);
+  // 与 Promptfoo 分支同口径：运行时权重落进快照，历史运行不随配置变化重算
+  const analysisResult = analyzePromptfooResult(analysisSource, run.type, qualityWeights);
   const analysis = snapshotOf(analysisResult, run.type, selectedIds.length < allIds.length);
 
   const status: P8RunOutcome['status'] = cancelled
