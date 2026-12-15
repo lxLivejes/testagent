@@ -122,13 +122,23 @@ function metricLabel(name: string): string {
   return METRIC_LABELS[name] ? `${name} · ${METRIC_LABELS[name]}` : name;
 }
 
+/** 工具调用说明：展示实际调用到的工具，未调用时明确说明 */
+function toolCallsNote(toolCalls: string[] | undefined): string {
+  const calls = toolCalls ?? [];
+  return calls.length ? `已调用：${calls.join('、')}` : '未调用任何工具';
+}
+
 /** 原因列：失败原因 + 未满分维度的评分说明，避免分数 < 100 却没有解释 */
 function caseReasonText(row: RunAnalysisCase): string {
   const parts = new Set(row.reasons);
   for (const [metric, score] of Object.entries(row.metrics)) {
     if (typeof score !== 'number' || !Number.isFinite(score) || score >= 1) continue;
     const reason = row.metricReasons?.[metric]?.join('；');
-    if (reason) parts.add(`${metric}：${reason}`);
+    if (metric === 'tool') {
+      parts.add(`${metric}：${reason ? `${reason}；` : ''}${toolCallsNote(row.toolCalls)}`);
+    } else if (reason) {
+      parts.add(`${metric}：${reason}`);
+    }
   }
   return parts.size ? Array.from(parts).join('；') : '-';
 }
@@ -139,7 +149,11 @@ function attemptReasonText(attempt: RunAnalysisAttempt): string {
   for (const [metric, score] of Object.entries(attempt.metrics)) {
     if (typeof score !== 'number' || !Number.isFinite(score) || score >= 1) continue;
     const reason = attempt.metricReasons?.[metric]?.join('；');
-    if (reason) parts.add(`${metric}：${reason}`);
+    if (metric === 'tool') {
+      parts.add(`${metric}：${reason ? `${reason}；` : ''}${toolCallsNote(attempt.toolCalls)}`);
+    } else if (reason) {
+      parts.add(`${metric}：${reason}`);
+    }
   }
   return parts.size ? Array.from(parts).join('；') : '-';
 }
@@ -152,24 +166,75 @@ function attemptReasonText(attempt: RunAnalysisAttempt): string {
 function renderReasonText(text: string) {
   if (text === '-') return text;
   const segments: ReactNode[] = [];
-  const pattern = /(出现禁用词|缺少必须包含)：([^；]*)/g;
+  const pattern = /(出现禁用词|缺少必须包含)：([^；]*)|未调用(?: [^；]+|任何工具)/g;
   let cursor = 0;
   let match: RegExpExecArray | null;
   let key = 0;
   while ((match = pattern.exec(text)) !== null) {
     if (match.index > cursor) segments.push(text.slice(cursor, match.index));
-    // 标签维持原色，仅词表标红
-    segments.push(`${match[1]}：`);
-    segments.push(
-      <Typography.Text key={key++} type="danger">
-        {match[2]}
-      </Typography.Text>,
-    );
+    if (match[1] !== undefined) {
+      // 标签维持原色，仅词表标红
+      segments.push(`${match[1]}：`);
+      segments.push(
+        <Typography.Text key={key++} type="danger">
+          {match[2]}
+        </Typography.Text>,
+      );
+    } else {
+      // 未调用预期工具整段标红
+      segments.push(
+        <Typography.Text key={key++} type="danger">
+          {match[0]}
+        </Typography.Text>,
+      );
+    }
     cursor = match.index + match[0].length;
   }
   if (cursor === 0) return text;
   if (cursor < text.length) segments.push(text.slice(cursor));
   return segments;
+}
+
+/** 工具维度说明：缺失的预期工具标红，并展示实际调用到的工具 */
+function renderToolMetricReason(detail: {
+  reason: string;
+  toolCalls?: string[];
+  expectedTool?: string | null;
+}) {
+  const calls = detail.toolCalls ?? [];
+  const expected = detail.expectedTool ?? null;
+  const missing = Boolean(expected) && !calls.includes(expected!);
+  const base = detail.reason === '-' ? '' : detail.reason;
+  const rest = base
+    .split('；')
+    .filter((part) => part && !(missing && part === `未调用 ${expected}`))
+    .join('；');
+  const segments: ReactNode[] = [];
+  if (missing) {
+    segments.push(
+      <Typography.Text key="missing" type="danger">
+        未调用 {expected}
+      </Typography.Text>,
+    );
+  }
+  if (rest) {
+    segments.push(<span key="reason">{renderReasonText(rest)}</span>);
+  }
+  segments.push(
+    <Typography.Text key="called" type={missing ? 'secondary' : 'success'}>
+      {toolCallsNote(calls)}
+    </Typography.Text>,
+  );
+  return (
+    <>
+      {segments.map((segment, index) => (
+        <span key={index}>
+          {index > 0 ? '；' : null}
+          {segment}
+        </span>
+      ))}
+    </>
+  );
 }
 
 interface ScoreBreakdownRow {
@@ -199,13 +264,17 @@ function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, numbe
     const hasMetric = typeof raw === 'number' && Number.isFinite(raw);
     const value = raw as number | null;
     const weight = weights[name]!;
+    const rawReason = row.metricReasons?.[name]?.join('；') || '';
     return {
       name,
       dimension: hasMetric ? (value as number) * 100 : null,
       weight,
       contribution:
         hasMetric && weightSum ? (((value as number) * weight) / weightSum) * 100 : null,
-      reason: row.metricReasons?.[name]?.join('；') || '-',
+      reason:
+        hasMetric && name === 'tool'
+          ? `${rawReason ? `${rawReason}；` : ''}${toolCallsNote(row.toolCalls)}`
+          : rawReason || '-',
     };
   });
   const terms = available.map(
@@ -835,6 +904,8 @@ export default function RunsPage() {
     weight: string | number;
     score: string;
     reason: string;
+    toolCalls?: string[];
+    expectedTool?: string | null;
   }
 
   const metricColumns: TableProps<MetricDetail>['columns'] = [
@@ -844,9 +915,9 @@ export default function RunsPage() {
     {
       title: '说明',
       dataIndex: 'reason',
-      render: (value: string) => (
+      render: (value: string, record: MetricDetail) => (
         <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
-          {renderReasonText(value)}
+          {record.metric === 'tool' ? renderToolMetricReason(record) : renderReasonText(value)}
         </div>
       ),
     },
@@ -856,12 +927,15 @@ export default function RunsPage() {
     metrics: Record<string, number | null>,
     metricReasons: Record<string, string[]> | undefined,
     weights: Record<string, number>,
+    toolCalls?: string[],
+    expectedTool?: string | null,
   ): MetricDetail[] =>
     Object.entries(metrics).map(([metric, score]) => ({
       metric,
       weight: weights[metric] ?? '-',
       score: score === null ? '-' : `${(score * 100).toFixed(0)}%`,
       reason: metricReasons?.[metric]?.join('；') || '-',
+      ...(metric === 'tool' ? { toolCalls, expectedTool } : {}),
     }));
 
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
@@ -1247,12 +1321,24 @@ export default function RunsPage() {
                         row.kind === 'attempt'
                           ? row.attempt.metricReasons
                           : row.caseItem.metricReasons;
+                      const toolCalls =
+                        row.kind === 'attempt' ? row.attempt.toolCalls : row.caseItem.toolCalls;
+                      const expectedTool =
+                        row.kind === 'attempt'
+                          ? row.attempt.expectedTool
+                          : row.caseItem.expectedTool;
                       return (
                         <Table<MetricDetail>
                           size="small"
                           rowKey="metric"
                           columns={metricColumns}
-                          dataSource={metricRows(metrics, reasons, weights)}
+                          dataSource={metricRows(
+                            metrics,
+                            reasons,
+                            weights,
+                            toolCalls,
+                            expectedTool,
+                          )}
                           pagination={false}
                         />
                       );

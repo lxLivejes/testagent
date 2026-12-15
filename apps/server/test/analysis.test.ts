@@ -17,6 +17,8 @@ interface RowOptions {
   expectedScript?: string;
   output?: string;
   providerErrors?: string[];
+  toolCalls?: string[];
+  expectedTool?: string;
 }
 
 function makeRow(options: RowOptions): Record<string, unknown> {
@@ -24,7 +26,15 @@ function makeRow(options: RowOptions): Record<string, unknown> {
     pass: score >= 1,
     score,
     reason: options.metricReasons?.[metric] ?? '',
-    assertion: { type: 'javascript', metric },
+    assertion: {
+      type: 'javascript',
+      metric,
+      ...(metric === 'tool' && options.expectedTool
+        ? {
+            value: `const exp = ${JSON.stringify({ tool: options.expectedTool, tool_args: {} })};\nconst res = {};`,
+          }
+        : {}),
+    },
   }));
   return {
     success: options.success ?? true,
@@ -50,6 +60,15 @@ function makeRow(options: RowOptions): Record<string, unknown> {
             : { judge: { score: 90 } }),
         ...(options.providerErrors
           ? { errors: options.providerErrors.map((message) => ({ message })) }
+          : {}),
+        ...(options.toolCalls
+          ? {
+              toolCalls: options.toolCalls.map((name, index) => ({
+                id: `call-${index}`,
+                name,
+                args: {},
+              })),
+            }
           : {}),
       },
     },
@@ -207,6 +226,48 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.cases[0]?.expectedScript).toBe('预期第一句。预期第二句。');
     // AG-UI 输出里的 Markdown 包装应被剥离，repeat 的每次输出按顺序保留
     expect(analysis.cases[0]?.actualScripts).toEqual(['实际第一句。实际第二句。', '实际第三次。']);
+  });
+
+  it('提取每次执行实际调用的工具与预期工具，供详情展示与缺失标红', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        metrics: { tool: 1 },
+        metricReasons: { tool: '工具调用正确' },
+        expectedTool: 'getCustomer',
+        toolCalls: ['getCustomer', 'listBills', 'getCustomer'],
+      }),
+      makeRow({
+        id: 'col-1',
+        metrics: { tool: 0 },
+        metricReasons: { tool: '未调用 getCustomer' },
+        expectedTool: 'getCustomer',
+        toolCalls: ['listBills'],
+      }),
+      makeRow({
+        id: 'col-2',
+        metrics: { tool: 0 },
+        metricReasons: { tool: '未调用 getCustomer' },
+        expectedTool: 'getCustomer',
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+    const caseItem = analysis.cases.find((item) => item.id === 'col-1')!;
+    expect(caseItem.expectedTool).toBe('getCustomer');
+    expect(caseItem.toolCalls).toEqual(['getCustomer', 'listBills']);
+    expect(caseItem.attempts.map((attempt) => attempt.toolCalls)).toEqual([
+      ['getCustomer', 'listBills'],
+      ['listBills'],
+    ]);
+    expect(caseItem.attempts.map((attempt) => attempt.expectedTool)).toEqual([
+      'getCustomer',
+      'getCustomer',
+    ]);
+
+    const noCalls = analysis.cases.find((item) => item.id === 'col-2')!;
+    expect(noCalls.toolCalls).toEqual([]);
+    expect(noCalls.expectedTool).toBe('getCustomer');
   });
 
   it('judge 失败时跳过 reference 并重新归一化权重', () => {

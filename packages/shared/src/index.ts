@@ -542,6 +542,10 @@ export interface RunAnalysisAttempt {
   metricReasons: Record<string, string[]>;
   /** 本次执行的失败 / judge 失败原因 */
   reasons: string[];
+  /** 本次执行实际调用到的工具名（去重保序） */
+  toolCalls: string[];
+  /** 用例配置的预期工具；无工具评测时为 null */
+  expectedTool: string | null;
 }
 
 export interface RunAnalysisCase {
@@ -569,6 +573,10 @@ export interface RunAnalysisCase {
   metrics: Record<string, number | null>;
   /** 各维度断言给出的原因，用于解释得分（如 judge 评语） */
   metricReasons: Record<string, string[]>;
+  /** 各次执行实际调用到的工具名并集（去重保序） */
+  toolCalls: string[];
+  /** 用例配置的预期工具；无工具评测时为 null */
+  expectedTool: string | null;
   reasons: string[];
 }
 

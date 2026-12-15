@@ -148,6 +148,35 @@ function actualScriptOf(row: Json): string {
   return output || text(metadata.script).trim();
 }
 
+/** 实际调用到的工具名（去重保序）；provider 把调用记录在 response.metadata.toolCalls */
+function toolCallsOf(row: Json): string[] {
+  const response = isObject(row.response) ? row.response : {};
+  const metadata = isObject(response.metadata) ? response.metadata : {};
+  const calls = Array.isArray(metadata.toolCalls) ? metadata.toolCalls : [];
+  const names: string[] = [];
+  for (const call of calls) {
+    const name = isObject(call) ? text(call.name).trim() : '';
+    if (name && !names.includes(name)) names.push(name);
+  }
+  return names;
+}
+
+/** 从 tool 断言的 JS 代码中还原预期工具名；历史结果没有独立字段，只能读断言源码 */
+function expectedToolOf(assertionValue: unknown): string | null {
+  const value = text(assertionValue);
+  const match = value.match(/const exp = (\{[^\n]*\});/);
+  if (!match) return null;
+  try {
+    const parsed: unknown = JSON.parse(match[1]!);
+    if (isObject(parsed) && typeof parsed.tool === 'string' && parsed.tool.trim()) {
+      return parsed.tool.trim();
+    }
+  } catch {
+    // 断言源码格式不符时按未知处理，不影响评分
+  }
+  return null;
+}
+
 interface AttemptItem {
   index: number;
   success: boolean;
@@ -157,6 +186,8 @@ interface AttemptItem {
   metricReasons: Record<string, string[]>;
   reasons: string[];
   score: number | null;
+  toolCalls: string[];
+  expectedTool: string | null;
 }
 
 interface GroupItem {
@@ -177,6 +208,8 @@ interface GroupItem {
   scores: number[];
   metrics: Record<string, { sum: number; count: number }>;
   metricReasons: Record<string, string[]>;
+  toolCalls: string[];
+  expectedTool: string | null;
   tokens: number;
   cost: number;
   reasons: string[];
@@ -191,6 +224,10 @@ export interface AnalysisAttempt {
   metrics: Record<string, number | null>;
   metricReasons: Record<string, string[]>;
   reasons: string[];
+  /** 本次执行实际调用到的工具名（去重保序） */
+  toolCalls: string[];
+  /** 用例配置的预期工具；无工具评测时为 null */
+  expectedTool: string | null;
 }
 
 export interface AnalysisCase {
@@ -217,6 +254,10 @@ export interface AnalysisCase {
   minScore: number | null;
   metrics: Record<string, number | null>;
   metricReasons: Record<string, string[]>;
+  /** 各次执行实际调用到的工具名并集（去重保序） */
+  toolCalls: string[];
+  /** 用例配置的预期工具；无工具评测时为 null */
+  expectedTool: string | null;
   tokens: number;
   cost: number | null;
   reasons: string[];
@@ -314,6 +355,8 @@ export function analyzePromptfooResult(
         scores: [],
         metrics: {},
         metricReasons: {},
+        toolCalls: [],
+        expectedTool: null,
         tokens: 0,
         cost: 0,
         reasons: [],
@@ -324,6 +367,7 @@ export function analyzePromptfooResult(
 
     const latency = Number(row.latencyMs);
     const errorRow = isErrorRow(row);
+    const toolCalls = toolCallsOf(row);
     const attempt: AttemptItem = {
       index: item.runs,
       success: row.success === true,
@@ -333,8 +377,13 @@ export function analyzePromptfooResult(
       metricReasons: {},
       reasons: [],
       score: null,
+      toolCalls,
+      expectedTool: null,
     };
     item.attempts.push(attempt);
+    for (const name of toolCalls) {
+      if (!item.toolCalls.includes(name)) item.toolCalls.push(name);
+    }
 
     item.runs += 1;
     item.actualScripts.push(actualScriptOf(row));
@@ -368,6 +417,13 @@ export function analyzePromptfooResult(
       const assertion = isObject(component.assertion) ? component.assertion : {};
       const metric = text(assertion.metric);
       if (!metric) continue;
+      if (metric === 'tool') {
+        const expectedTool = expectedToolOf(assertion.value);
+        if (expectedTool) {
+          if (!attempt.expectedTool) attempt.expectedTool = expectedTool;
+          if (!item.expectedTool) item.expectedTool = expectedTool;
+        }
+      }
       if (metric === 'reference' && (judgeError || judgeUnavailable)) {
         const note = judgeError ? `judge 失败：${judgeError}` : 'judge 未返回有效分数';
         if (!item.reasons.includes(note)) item.reasons.push(note);
@@ -420,6 +476,8 @@ export function analyzePromptfooResult(
       metrics: finalizeMetrics(attempt.metrics),
       metricReasons: attempt.metricReasons,
       reasons: attempt.reasons.slice(0, 3),
+      toolCalls: attempt.toolCalls,
+      expectedTool: attempt.expectedTool,
     })),
     // 人工判定由 getRunAnalysis 按 run_case_verdicts 填充；分析函数本身不查库
     verdicts: item.actualScripts.map(() => null),
@@ -436,6 +494,8 @@ export function analyzePromptfooResult(
     minScore: item.scores.length ? Math.min(...item.scores) : null,
     metrics: finalizeMetrics(item.metrics),
     metricReasons: item.metricReasons,
+    toolCalls: item.toolCalls,
+    expectedTool: item.expectedTool,
     tokens: item.tokens,
     cost: round4(item.cost),
     reasons: item.reasons.slice(0, 3),
