@@ -19,6 +19,7 @@ interface RowOptions {
   providerErrors?: string[];
   toolCalls?: string[];
   expectedTool?: string;
+  expectedFacts?: Array<string | string[]>;
 }
 
 function makeRow(options: RowOptions): Record<string, unknown> {
@@ -33,6 +34,9 @@ function makeRow(options: RowOptions): Record<string, unknown> {
         ? {
             value: `const exp = ${JSON.stringify({ tool: options.expectedTool, tool_args: {} })};\nconst res = {};`,
           }
+        : {}),
+      ...(metric === 'facts' && options.expectedFacts
+        ? { value: `const facts = ${JSON.stringify(options.expectedFacts)};\nconst res = {};` }
         : {}),
     },
   }));
@@ -268,6 +272,43 @@ describe('Promptfoo 结果评分分析', () => {
     const noCalls = analysis.cases.find((item) => item.id === 'col-2')!;
     expect(noCalls.toolCalls).toEqual([]);
     expect(noCalls.expectedTool).toBe('getCustomer');
+  });
+
+  it('提取关键事实配置与命中 / 缺失结果，供详情标红展示', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        output: '本金已还清，逾期30天。',
+        metrics: { facts: 1 },
+        metricReasons: { facts: '3/3 事实命中' },
+        expectedFacts: ['本金', '逾期 30 天', ['已还清', '已结清']],
+      }),
+      makeRow({
+        id: 'col-1',
+        output: '本金已还清。',
+        metrics: { facts: 0.6667 },
+        metricReasons: { facts: '2/3 事实命中，缺：逾期 30 天' },
+        expectedFacts: ['本金', '逾期 30 天', ['已还清', '已结清']],
+      }),
+      makeRow({
+        id: 'col-2',
+        output: '其他内容',
+        metrics: { facts: 0 },
+        metricReasons: { facts: '0/1 事实命中，缺：本金' },
+        expectedFacts: ['本金'],
+      }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+    const caseItem = analysis.cases.find((item) => item.id === 'col-1')!;
+    expect(caseItem.expectedFacts).toEqual(['本金', '逾期 30 天', '已还清/已结清']);
+    expect(caseItem.missingFacts).toEqual(['逾期 30 天']);
+    expect(caseItem.attempts.map((attempt) => attempt.missingFacts)).toEqual([[], ['逾期 30 天']]);
+    expect(caseItem.attempts[0]?.expectedFacts).toEqual(['本金', '逾期 30 天', '已还清/已结清']);
+
+    const allMissed = analysis.cases.find((item) => item.id === 'col-2')!;
+    expect(allMissed.expectedFacts).toEqual(['本金']);
+    expect(allMissed.missingFacts).toEqual(['本金']);
   });
 
   it('judge 失败时跳过 reference 并重新归一化权重', () => {

@@ -128,6 +128,18 @@ function toolCallsNote(toolCalls: string[] | undefined): string {
   return calls.length ? `已调用：${calls.join('、')}` : '未调用任何工具';
 }
 
+/** 关键事实说明：展示命中的事实；未命中时明确说明 */
+function factsHitNote(
+  expectedFacts: string[] | undefined,
+  missingFacts: string[] | undefined,
+): string {
+  const expected = expectedFacts ?? [];
+  if (!expected.length) return '';
+  const missing = new Set(missingFacts ?? []);
+  const hit = expected.filter((fact) => !missing.has(fact));
+  return hit.length ? `已命中：${hit.join('、')}` : '未命中任何事实';
+}
+
 /** 原因列：失败原因 + 未满分维度的评分说明，避免分数 < 100 却没有解释 */
 function caseReasonText(row: RunAnalysisCase): string {
   const parts = new Set(row.reasons);
@@ -136,6 +148,11 @@ function caseReasonText(row: RunAnalysisCase): string {
     const reason = row.metricReasons?.[metric]?.join('；');
     if (metric === 'tool') {
       parts.add(`${metric}：${reason ? `${reason}；` : ''}${toolCallsNote(row.toolCalls)}`);
+    } else if (metric === 'facts') {
+      const note = factsHitNote(row.expectedFacts, row.missingFacts);
+      const base = reason || '';
+      const text = [base, note].filter(Boolean).join('；');
+      if (text) parts.add(`${metric}：${text}`);
     } else if (reason) {
       parts.add(`${metric}：${reason}`);
     }
@@ -151,6 +168,11 @@ function attemptReasonText(attempt: RunAnalysisAttempt): string {
     const reason = attempt.metricReasons?.[metric]?.join('；');
     if (metric === 'tool') {
       parts.add(`${metric}：${reason ? `${reason}；` : ''}${toolCallsNote(attempt.toolCalls)}`);
+    } else if (metric === 'facts') {
+      const note = factsHitNote(attempt.expectedFacts, attempt.missingFacts);
+      const base = reason || '';
+      const text = [base, note].filter(Boolean).join('；');
+      if (text) parts.add(`${metric}：${text}`);
     } else if (reason) {
       parts.add(`${metric}：${reason}`);
     }
@@ -166,7 +188,7 @@ function attemptReasonText(attempt: RunAnalysisAttempt): string {
 function renderReasonText(text: string) {
   if (text === '-') return text;
   const segments: ReactNode[] = [];
-  const pattern = /(出现禁用词|缺少必须包含)：([^；]*)|未调用(?: [^；]+|任何工具)/g;
+  const pattern = /(出现禁用词|缺少必须包含|缺)：([^；]*)|未调用(?: [^；]+|任何工具)/g;
   let cursor = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -193,6 +215,19 @@ function renderReasonText(text: string) {
   if (cursor === 0) return text;
   if (cursor < text.length) segments.push(text.slice(cursor));
   return segments;
+}
+
+function joinReasonSegments(segments: ReactNode[]) {
+  return (
+    <>
+      {segments.map((segment, index) => (
+        <span key={index}>
+          {index > 0 ? '；' : null}
+          {segment}
+        </span>
+      ))}
+    </>
+  );
 }
 
 /** 工具维度说明：缺失的预期工具标红，并展示实际调用到的工具 */
@@ -225,16 +260,43 @@ function renderToolMetricReason(detail: {
       {toolCallsNote(calls)}
     </Typography.Text>,
   );
-  return (
-    <>
-      {segments.map((segment, index) => (
-        <span key={index}>
-          {index > 0 ? '；' : null}
-          {segment}
-        </span>
-      ))}
-    </>
+  return joinReasonSegments(segments);
+}
+
+/** 关键事实维度说明：缺失的事实标红，并展示已命中的事实 */
+function renderFactsMetricReason(detail: {
+  reason: string;
+  expectedFacts?: string[];
+  missingFacts?: string[];
+}) {
+  const expected = detail.expectedFacts ?? [];
+  const base = detail.reason === '-' ? '' : detail.reason;
+  if (!expected.length) return renderReasonText(detail.reason);
+  const missing = detail.missingFacts ?? [];
+  const missingSet = new Set(missing);
+  const hit = expected.filter((fact) => !missingSet.has(fact));
+  const headline = base.replace(/[，,]?\s*缺：.*$/, '').trim();
+  const segments: ReactNode[] = [];
+  if (headline) segments.push(<span key="count">{renderReasonText(headline)}</span>);
+  if (missing.length) {
+    segments.push(
+      <Typography.Text key="missing" type="danger">
+        缺：{missing.join('、')}
+      </Typography.Text>,
+    );
+  }
+  segments.push(
+    hit.length ? (
+      <Typography.Text key="hit" type="success">
+        已命中：{hit.join('、')}
+      </Typography.Text>
+    ) : (
+      <Typography.Text key="hit" type="secondary">
+        未命中任何事实
+      </Typography.Text>
+    ),
   );
+  return joinReasonSegments(segments);
 }
 
 interface ScoreBreakdownRow {
@@ -265,16 +327,20 @@ function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, numbe
     const value = raw as number | null;
     const weight = weights[name]!;
     const rawReason = row.metricReasons?.[name]?.join('；') || '';
+    let reason = rawReason || '-';
+    if (hasMetric && name === 'tool') {
+      reason = `${rawReason ? `${rawReason}；` : ''}${toolCallsNote(row.toolCalls)}`;
+    } else if (hasMetric && name === 'facts') {
+      const note = factsHitNote(row.expectedFacts, row.missingFacts);
+      reason = [rawReason, note].filter(Boolean).join('；') || '-';
+    }
     return {
       name,
       dimension: hasMetric ? (value as number) * 100 : null,
       weight,
       contribution:
         hasMetric && weightSum ? (((value as number) * weight) / weightSum) * 100 : null,
-      reason:
-        hasMetric && name === 'tool'
-          ? `${rawReason ? `${rawReason}；` : ''}${toolCallsNote(row.toolCalls)}`
-          : rawReason || '-',
+      reason,
     };
   });
   const terms = available.map(
@@ -906,6 +972,8 @@ export default function RunsPage() {
     reason: string;
     toolCalls?: string[];
     expectedTool?: string | null;
+    expectedFacts?: string[];
+    missingFacts?: string[];
   }
 
   const metricColumns: TableProps<MetricDetail>['columns'] = [
@@ -917,7 +985,11 @@ export default function RunsPage() {
       dataIndex: 'reason',
       render: (value: string, record: MetricDetail) => (
         <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
-          {record.metric === 'tool' ? renderToolMetricReason(record) : renderReasonText(value)}
+          {record.metric === 'tool'
+            ? renderToolMetricReason(record)
+            : record.metric === 'facts'
+              ? renderFactsMetricReason(record)
+              : renderReasonText(value)}
         </div>
       ),
     },
@@ -927,15 +999,24 @@ export default function RunsPage() {
     metrics: Record<string, number | null>,
     metricReasons: Record<string, string[]> | undefined,
     weights: Record<string, number>,
-    toolCalls?: string[],
-    expectedTool?: string | null,
+    detail: {
+      toolCalls?: string[];
+      expectedTool?: string | null;
+      expectedFacts?: string[];
+      missingFacts?: string[];
+    },
   ): MetricDetail[] =>
     Object.entries(metrics).map(([metric, score]) => ({
       metric,
       weight: weights[metric] ?? '-',
       score: score === null ? '-' : `${(score * 100).toFixed(0)}%`,
       reason: metricReasons?.[metric]?.join('；') || '-',
-      ...(metric === 'tool' ? { toolCalls, expectedTool } : {}),
+      ...(metric === 'tool'
+        ? { toolCalls: detail.toolCalls, expectedTool: detail.expectedTool }
+        : {}),
+      ...(metric === 'facts'
+        ? { expectedFacts: detail.expectedFacts, missingFacts: detail.missingFacts }
+        : {}),
     }));
 
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
@@ -1327,18 +1408,25 @@ export default function RunsPage() {
                         row.kind === 'attempt'
                           ? row.attempt.expectedTool
                           : row.caseItem.expectedTool;
+                      const expectedFacts =
+                        row.kind === 'attempt'
+                          ? row.attempt.expectedFacts
+                          : row.caseItem.expectedFacts;
+                      const missingFacts =
+                        row.kind === 'attempt'
+                          ? row.attempt.missingFacts
+                          : row.caseItem.missingFacts;
                       return (
                         <Table<MetricDetail>
                           size="small"
                           rowKey="metric"
                           columns={metricColumns}
-                          dataSource={metricRows(
-                            metrics,
-                            reasons,
-                            weights,
+                          dataSource={metricRows(metrics, reasons, weights, {
                             toolCalls,
                             expectedTool,
-                          )}
+                            expectedFacts,
+                            missingFacts,
+                          })}
                           pagination={false}
                         />
                       );

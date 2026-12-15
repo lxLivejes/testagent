@@ -177,6 +177,51 @@ function expectedToolOf(assertionValue: unknown): string | null {
   return null;
 }
 
+function normalizeText(value: string): string {
+  return value.replace(/\s+/g, '');
+}
+
+/** 关键事实命中口径与 runs/config.ts 的 factsAsserter 保持一致（忽略空白，数字做前后缀容错） */
+function hasFact(textValue: string, fact: string): boolean {
+  const normalizedFact = normalizeText(fact);
+  if (!normalizedFact) return true;
+  const normalizedText = normalizeText(textValue);
+  if (normalizedText.includes(normalizedFact)) return true;
+  const match = normalizedFact.match(/^(.*?)(\d[\d,.]*)(.*)$/);
+  if (!match) return false;
+  const prefix = match[1]!;
+  const num = match[2]!;
+  const suffix = match[3]!;
+  let index = normalizedText.indexOf(num);
+  while (index >= 0) {
+    const before = normalizedText.slice(Math.max(0, index - 20), index);
+    const after = normalizedText.slice(index + num.length, index + num.length + 10);
+    if ((!prefix || before.includes(prefix)) && (!suffix || after.includes(suffix))) return true;
+    index = normalizedText.indexOf(num, index + 1);
+  }
+  return false;
+}
+
+/** 从 facts 断言源码里还原关键事实分组（每组是可选表述列表），用于详情展示命中 / 缺失 */
+function factGroupsOf(assertionValue: unknown): string[][] | null {
+  const value = text(assertionValue);
+  const match = value.match(/const facts = (\[[^\n]*\]);/);
+  if (!match) return null;
+  try {
+    const parsed: unknown = JSON.parse(match[1]!);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.map((fact) =>
+      Array.isArray(fact) ? fact.map((item) => String(item)) : [String(fact)],
+    );
+  } catch {
+    return null;
+  }
+}
+
+function factLabels(groups: string[][]): string[] {
+  return groups.map((group) => group.join('/'));
+}
+
 interface AttemptItem {
   index: number;
   success: boolean;
@@ -188,6 +233,8 @@ interface AttemptItem {
   score: number | null;
   toolCalls: string[];
   expectedTool: string | null;
+  expectedFacts: string[];
+  missingFacts: string[];
 }
 
 interface GroupItem {
@@ -210,6 +257,8 @@ interface GroupItem {
   metricReasons: Record<string, string[]>;
   toolCalls: string[];
   expectedTool: string | null;
+  expectedFacts: string[];
+  missingFacts: string[];
   tokens: number;
   cost: number;
   reasons: string[];
@@ -228,6 +277,10 @@ export interface AnalysisAttempt {
   toolCalls: string[];
   /** 用例配置的预期工具；无工具评测时为 null */
   expectedTool: string | null;
+  /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
+  expectedFacts: string[];
+  /** 本次执行未命中的关键事实标签 */
+  missingFacts: string[];
 }
 
 export interface AnalysisCase {
@@ -258,6 +311,10 @@ export interface AnalysisCase {
   toolCalls: string[];
   /** 用例配置的预期工具；无工具评测时为 null */
   expectedTool: string | null;
+  /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
+  expectedFacts: string[];
+  /** 各次执行未命中的关键事实标签并集 */
+  missingFacts: string[];
   tokens: number;
   cost: number | null;
   reasons: string[];
@@ -357,6 +414,8 @@ export function analyzePromptfooResult(
         metricReasons: {},
         toolCalls: [],
         expectedTool: null,
+        expectedFacts: [],
+        missingFacts: [],
         tokens: 0,
         cost: 0,
         reasons: [],
@@ -379,6 +438,8 @@ export function analyzePromptfooResult(
       score: null,
       toolCalls,
       expectedTool: null,
+      expectedFacts: [],
+      missingFacts: [],
     };
     item.attempts.push(attempt);
     for (const name of toolCalls) {
@@ -422,6 +483,24 @@ export function analyzePromptfooResult(
         if (expectedTool) {
           if (!attempt.expectedTool) attempt.expectedTool = expectedTool;
           if (!item.expectedTool) item.expectedTool = expectedTool;
+        }
+      }
+      if (metric === 'facts' && !attempt.expectedFacts.length) {
+        const groups = factGroupsOf(assertion.value);
+        if (groups) {
+          const labels = factLabels(groups);
+          const rawOutput = typeof response.output === 'string' ? response.output : '';
+          const missing = labels.filter(
+            (_, index) => !groups[index]!.some((fact) => hasFact(rawOutput, fact)),
+          );
+          attempt.expectedFacts = labels;
+          attempt.missingFacts = missing;
+          for (const label of labels) {
+            if (!item.expectedFacts.includes(label)) item.expectedFacts.push(label);
+          }
+          for (const label of missing) {
+            if (!item.missingFacts.includes(label)) item.missingFacts.push(label);
+          }
         }
       }
       if (metric === 'reference' && (judgeError || judgeUnavailable)) {
@@ -478,6 +557,8 @@ export function analyzePromptfooResult(
       reasons: attempt.reasons.slice(0, 3),
       toolCalls: attempt.toolCalls,
       expectedTool: attempt.expectedTool,
+      expectedFacts: attempt.expectedFacts,
+      missingFacts: attempt.missingFacts,
     })),
     // 人工判定由 getRunAnalysis 按 run_case_verdicts 填充；分析函数本身不查库
     verdicts: item.actualScripts.map(() => null),
@@ -496,6 +577,8 @@ export function analyzePromptfooResult(
     metricReasons: item.metricReasons,
     toolCalls: item.toolCalls,
     expectedTool: item.expectedTool,
+    expectedFacts: item.expectedFacts,
+    missingFacts: item.missingFacts,
     tokens: item.tokens,
     cost: round4(item.cost),
     reasons: item.reasons.slice(0, 3),

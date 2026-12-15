@@ -546,6 +546,10 @@ export interface RunAnalysisAttempt {
   toolCalls: string[];
   /** 用例配置的预期工具；无工具评测时为 null */
   expectedTool: string | null;
+  /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
+  expectedFacts: string[];
+  /** 本次执行未命中的关键事实标签 */
+  missingFacts: string[];
 }
 
 export interface RunAnalysisCase {
@@ -577,6 +581,10 @@ export interface RunAnalysisCase {
   toolCalls: string[];
   /** 用例配置的预期工具；无工具评测时为 null */
   expectedTool: string | null;
+  /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
+  expectedFacts: string[];
+  /** 各次执行未命中的关键事实标签并集 */
+  missingFacts: string[];
   reasons: string[];
 }
 
