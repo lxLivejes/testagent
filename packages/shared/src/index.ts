@@ -274,6 +274,18 @@ export const P8TestDataRowSchema = z.object({
 export type P8TestDataRow = z.infer<typeof P8TestDataRowSchema>;
 
 /**
+ * 预期工具：每行一个工具，运行期要求全部调用到才通过；
+ * args 与 remark 仅保存，暂不参与判定。
+ */
+export const ExpectedToolSchema = z.object({
+  tool: z.string().trim().min(1, '工具名必填').max(200),
+  args: z.record(z.unknown()).optional(),
+  remark: z.string().trim().max(200).optional(),
+});
+
+export type ExpectedTool = z.infer<typeof ExpectedToolSchema>;
+
+/**
  * P8 用例记录（存 cases.record）。
  * 交易码、报文、变量、埋数 SQL、检查点统一放在全局「交易配置」；
  * 用例只保存客户编号、测试数据和评测标准。
@@ -292,8 +304,7 @@ export const P8CaseRecordSchema = z
      * 以下评测标准与对话用例同名，存同一套字段，便于编辑器与结果页口径统一；
      * P8 执行时只有包含 / 禁止 / 事实做本地检查（仅展示），工具调用仅保存不判定。
      */
-    expected_tool: z.string().trim().max(200).optional(),
-    expected_tool_args: z.record(z.unknown()).optional(),
+    expected_tools: z.array(ExpectedToolSchema).max(50).default([]),
     /** 话术必须包含（全部命中） */
     expected_script_contains: z.array(z.string().trim().min(1)).max(100).default([]),
     /** 禁止出现 */
@@ -326,6 +337,17 @@ export const P8CaseRecordSchema = z
         });
       }
       seen.add(row.key);
+    });
+    const seenTools = new Set<string>();
+    value.expected_tools.forEach((row, index) => {
+      if (seenTools.has(row.tool)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expected_tools', index, 'tool'],
+          message: `工具名重复：${row.tool}`,
+        });
+      }
+      seenTools.add(row.tool);
     });
   });
 
@@ -544,8 +566,8 @@ export interface RunAnalysisAttempt {
   reasons: string[];
   /** 本次执行实际调用到的工具名（去重保序） */
   toolCalls: string[];
-  /** 用例配置的预期工具；无工具评测时为 null */
-  expectedTool: string | null;
+  /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
+  expectedTools: string[];
   /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
   expectedFacts: string[];
   /** 本次执行未命中的关键事实标签 */
@@ -579,8 +601,8 @@ export interface RunAnalysisCase {
   metricReasons: Record<string, string[]>;
   /** 各次执行实际调用到的工具名并集（去重保序） */
   toolCalls: string[];
-  /** 用例配置的预期工具；无工具评测时为 null */
-  expectedTool: string | null;
+  /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
+  expectedTools: string[];
   /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
   expectedFacts: string[];
   /** 各次执行未命中的关键事实标签并集 */

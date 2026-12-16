@@ -178,28 +178,31 @@ interface AssertSpec {
   value: string;
 }
 
-/** 工具调用断言：检查 metadata.toolCalls 中存在预期工具，且参数包含预期键值 */
-function toolAsserter(record: Record<string, unknown>): AssertSpec {
-  const exp = JSON.stringify({
-    tool: record.expected_tool ? String(record.expected_tool) : null,
-    tool_args: record.expected_tool_args ?? null,
-  });
+/** 预期工具名列表：args / remark 仅保存配置，工具维度只校验是否调用 */
+function expectedToolsOf(record: Record<string, unknown>): string[] {
+  const rows = Array.isArray(record.expected_tools) ? record.expected_tools : [];
+  const names: string[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+    const tool = String((row as Record<string, unknown>).tool ?? '').trim();
+    if (tool && !names.includes(tool)) names.push(tool);
+  }
+  return names;
+}
+
+/** 工具调用断言：预期工具需全部在 metadata.toolCalls 中出现，不校验入参 */
+function toolAsserter(tools: string[]): AssertSpec {
+  const expectedTools = JSON.stringify(tools);
   return {
     type: 'javascript',
     metric: 'tool',
-    value: `const exp = ${exp};
+    value: `const expectedTools = ${expectedTools};
 const res = context.providerResponse || {};
 const meta = res.metadata || {};
 const calls = Array.isArray(meta.toolCalls) ? meta.toolCalls : [];
-const call = calls.find((x) => x && x.name === exp.tool);
-if (!call) return { pass: false, score: 0, reason: '未调用 ' + exp.tool };
-if (exp.tool_args) {
-  const args = call.args || {};
-  const bad = Object.entries(exp.tool_args)
-    .filter(([k, v]) => JSON.stringify(args[k]) !== JSON.stringify(v))
-    .map(([k]) => k);
-  if (bad.length) return { pass: false, score: 0, reason: '参数不匹配：' + bad.join('、') };
-}
+const called = new Set(calls.map((x) => x && x.name).filter(Boolean));
+const missing = expectedTools.filter((name) => !called.has(name));
+if (missing.length) return { pass: false, score: 0, reason: '未调用 ' + missing.join('、') };
 return { pass: true, score: 1, reason: '工具调用正确' };`,
   };
 }
@@ -322,7 +325,8 @@ function buildChatTest(c: CaseRecord, suite: string): RenderedTest {
   const record = c.record;
   const query = String(record.query ?? '');
   const asserts: AssertSpec[] = [];
-  if (record.expected_tool) asserts.push(toolAsserter(record));
+  const expectedTools = expectedToolsOf(record);
+  if (expectedTools.length) asserts.push(toolAsserter(expectedTools));
   const facts = Array.isArray(record.expected_facts) ? record.expected_facts : [];
   if (facts.length) asserts.push(factsAsserter(facts));
   asserts.push(boundaryAsserter(record));

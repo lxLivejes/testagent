@@ -28,10 +28,8 @@ const PAGE_SIZE = 20;
 
 const SEVERITY_OPTIONS = ['P0', 'P1', 'P2', 'P3'].map((value) => ({ value, label: value }));
 
-/** 「无」表示不做工具调用评测：保存时删除 expected_tool / expected_tool_args，不生成 tool 断言 */
-const NO_TOOL = '__none__';
+/** 预期工具下拉候选；也支持在 Select 中直接输入其他工具名 */
 const TOOL_OPTIONS = [
-  { value: NO_TOOL, label: '无（不做工具调用评测）' },
   { value: 'recommend_collection_script', label: 'recommend_collection_script' },
 ];
 
@@ -52,6 +50,8 @@ const STRUCTURED_KEYS = new Set([
   'repeat',
   'tags',
   'forbidden',
+  'expected_tools',
+  // 旧字段：单工具配置已下线，编辑保存时丢弃
   'expected_tool',
   'expected_tool_args',
   // 旧字段：策略维度已下线，编辑保存时丢弃
@@ -91,9 +91,8 @@ interface CaseFormValues {
   query?: string;
   title?: string;
   forbidden?: string[];
-  /** 标签模式选择器，maxCount=1；NO_TOOL 表示不评测工具调用 */
-  expected_tool?: string[];
-  expected_tool_args?: string;
+  /** 预期工具：一行一个工具，全部调用才通过；参数与备注仅保存 */
+  expectedTools?: Array<{ tool?: string[]; args?: string; remark?: string }>;
   /** 预期事实：一行一组，组内多个候选写法任一命中即可；备注仅展示 */
   expectedFacts?: Array<{ items?: string; remark?: string }>;
   expected_script?: string;
@@ -180,6 +179,118 @@ function expectedFactsFromRows(
   if (!facts.length) return undefined;
   // 没有备注时不落库，保持历史 record 形状
   return { facts, remarks: hasRemark ? remarks : [] };
+}
+
+/** 工具名选择器用 tags 模式自由输入，表单值为单元素数组 */
+function expectedToolName(value: unknown): string {
+  if (Array.isArray(value)) return String(value[0] ?? '').trim();
+  return String(value ?? '').trim();
+}
+
+/** 存储结构 → 表单行：expected_tools 每行一个工具 */
+function expectedToolsToRows(
+  record: Record<string, unknown>,
+): Array<{ tool: string[]; args: string; remark: string }> {
+  const rows = Array.isArray(record.expected_tools) ? record.expected_tools : [];
+  return rows.map((item) => {
+    const data = (item ?? {}) as Record<string, unknown>;
+    return {
+      tool: data.tool ? [String(data.tool)] : [],
+      args: data.args === undefined ? '' : jsonText(data.args),
+      remark: data.remark === undefined ? '' : String(data.remark),
+    };
+  });
+}
+
+/** 表单行 → 存储结构；整行留空跳过，参数空串不落库，备注为空不落库 */
+function expectedToolsFromRows(
+  rows: Array<{ tool?: string[]; args?: string; remark?: string }> | undefined,
+): Array<{ tool: string; args?: Record<string, unknown>; remark?: string }> | undefined {
+  const result: Array<{ tool: string; args?: Record<string, unknown>; remark?: string }> = [];
+  const seen = new Set<string>();
+  for (const row of rows ?? []) {
+    const tool = expectedToolName(row?.tool);
+    const remark = (row?.remark ?? '').trim();
+    const rawArgs = (row?.args ?? '').trim();
+    // 与测试数据配置一致：整行留空视为未填写，允许保留空行
+    if (!tool && !remark && !rawArgs) continue;
+    if (!tool) throw new Error('预期工具存在未填工具名的行');
+    if (tool.length > 200) throw new Error(`工具名 ${tool} 不能超过 200 个字符`);
+    if (remark.length > 200) throw new Error(`工具 ${tool} 的备注不能超过 200 个字符`);
+    if (seen.has(tool)) throw new Error(`预期工具重复：${tool}`);
+    seen.add(tool);
+    const entry: { tool: string; args?: Record<string, unknown>; remark?: string } = { tool };
+    const args = parseJson(rawArgs, `工具 ${tool} 的参数`);
+    if (args !== undefined) {
+      if (!args || typeof args !== 'object' || Array.isArray(args)) {
+        throw new Error(`工具 ${tool} 的参数必须是 JSON 对象`);
+      }
+      entry.args = args as Record<string, unknown>;
+    }
+    if (remark) entry.remark = remark;
+    result.push(entry);
+  }
+  return result.length ? result : undefined;
+}
+
+/** 预期工具栏编辑器：对话用例与 P8 用例共用；行结构与预期事实一致 */
+function ExpectedToolsField({ hint }: { hint?: string }) {
+  return (
+    <Form.Item
+      label={
+        <span>
+          预期工具
+          <Typography.Text type="secondary" className="form-label-extra">
+            一行一个工具，多个工具需全部调用；参数与备注仅保存，暂不参与判定。
+            {hint ?? ''}
+          </Typography.Text>
+        </span>
+      }
+    >
+      <Form.List name="expectedTools">
+        {(fields, { add, remove }) => (
+          <Space direction="vertical" size={8} style={{ width: '100%' }}>
+            {fields.map((field) => (
+              <Row key={field.key} gutter={8} align="middle">
+                <Col span={8}>
+                  <Form.Item name={[field.name, 'tool']} style={{ marginBottom: 0 }}>
+                    <Select
+                      mode="tags"
+                      maxCount={1}
+                      options={TOOL_OPTIONS}
+                      placeholder="选择或输入工具名"
+                    />
+                  </Form.Item>
+                </Col>
+                <Col span={7}>
+                  <Form.Item name={[field.name, 'args']} style={{ marginBottom: 0 }}>
+                    <Input placeholder='参数 JSON（可选），如 {"customer_id":"C1020"}' />
+                  </Form.Item>
+                </Col>
+                <Col span={6}>
+                  <Form.Item name={[field.name, 'remark']} style={{ marginBottom: 0 }}>
+                    <Input placeholder="备注（可选）" />
+                  </Form.Item>
+                </Col>
+                <Col span={3}>
+                  <Button type="link" danger onClick={() => remove(field.name)}>
+                    删除
+                  </Button>
+                </Col>
+              </Row>
+            ))}
+            <Button
+              type="primary"
+              size="small"
+              onClick={() => add({ tool: [], args: '', remark: '' })}
+            >
+              新增工具
+            </Button>
+          </Space>
+        )}
+      </Form.List>
+    </Form.Item>
+  );
 }
 
 /** 预期事实行编辑器：对话用例与 P8 用例共用 */
@@ -294,8 +405,7 @@ function recordToForm(row: CaseItem): CaseFormValues {
     forbidden: Array.from(
       new Set([...splitList(record.forbidden), ...splitList(record.expected_script_not_contains)]),
     ),
-    expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
-    expected_tool_args: jsonText(record.expected_tool_args ?? {}),
+    expectedTools: expectedToolsToRows(record),
     expectedFacts: expectedFactsToRows(record),
     expected_script: record.expected_script === undefined ? '' : String(record.expected_script),
     expected_behavior:
@@ -345,24 +455,11 @@ function formToRecord(values: CaseFormValues): Record<string, unknown> {
   if (coveragePoint) record.coveragePoint = coveragePoint;
   else delete record.coveragePoint;
 
-  // maxCount=1 保证最多一个；「无」时不写 expected_tool，运行配置不会生成 tool 断言
-  const tool = (values.expected_tool ?? [])
-    .map((item) => String(item).trim())
-    .find((item) => item && item !== NO_TOOL);
-  if (tool) {
-    record.expected_tool = tool;
-
-    const toolArgs = parseJson(values.expected_tool_args, '工具参数');
-    if (toolArgs !== undefined) {
-      if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
-        throw new Error('工具参数必须是 JSON 对象');
-      }
-      record.expected_tool_args = toolArgs;
-    }
-  } else {
-    delete record.expected_tool;
-    delete record.expected_tool_args;
-  }
+  delete record.expected_tool;
+  delete record.expected_tool_args;
+  const tools = expectedToolsFromRows(values.expectedTools);
+  if (tools) record.expected_tools = tools;
+  else delete record.expected_tools;
 
   const script = values.expected_script?.trim();
   if (script) record.expected_script = script;
@@ -417,8 +514,7 @@ function p8RecordToForm(row: CaseItem): CaseFormValues {
       };
     }),
     expectedScript: record.expectedScript === undefined ? '' : String(record.expectedScript),
-    expected_tool: record.expected_tool ? [String(record.expected_tool)] : [NO_TOOL],
-    expected_tool_args: jsonText(record.expected_tool_args ?? {}),
+    expectedTools: expectedToolsToRows(record),
     expected_script_contains: splitList(record.expected_script_contains),
     forbidden: splitList(record.forbidden),
     expectedFacts: expectedFactsToRows(record),
@@ -456,19 +552,8 @@ function p8FormToRecord(values: CaseFormValues): Record<string, unknown> {
   };
 
   // 评测标准与对话用例共用字段；工具调用在 P8 链路没有元数据，仅保存配置、执行时不判定
-  const tool = (values.expected_tool ?? [])
-    .map((item) => String(item).trim())
-    .find((item) => item && item !== NO_TOOL);
-  if (tool) {
-    record.expected_tool = tool;
-    const toolArgs = parseJson(values.expected_tool_args, '工具参数');
-    if (toolArgs !== undefined) {
-      if (!toolArgs || typeof toolArgs !== 'object' || Array.isArray(toolArgs)) {
-        throw new Error('工具参数必须是 JSON 对象');
-      }
-      record.expected_tool_args = toolArgs;
-    }
-  }
+  const tools = expectedToolsFromRows(values.expectedTools);
+  if (tools) record.expected_tools = tools;
 
   const contains = (values.expected_script_contains ?? [])
     .map((item) => item.trim())
@@ -572,9 +657,6 @@ export default function CasesPage() {
       }),
     [meta.data, typeBySuite],
   );
-
-  const watchedTool = Form.useWatch<string[]>('expected_tool', caseForm);
-  const toolEnabled = (watchedTool ?? []).some((item) => item && item !== NO_TOOL);
 
   // 交易配置是全局单条；用例只维护测试数据，缺参数时在表单里即时提示
   const p8DealConfig = p8Deal.data?.config ?? null;
@@ -747,8 +829,7 @@ export default function CasesPage() {
       // 对话用例默认值
       query: '',
       title: '',
-      expected_tool: [NO_TOOL],
-      expected_tool_args: '{}',
+      expectedTools: [],
       expectedFacts: [],
       expected_behavior: 'answer',
       expected_script_contains: [],
@@ -1179,27 +1260,7 @@ export default function CasesPage() {
                   )}
                 </Form.List>
               </Form.Item>
-              <Form.Item
-                name="expected_tool"
-                label="预期工具"
-                tooltip="P8 链路拿不到工具调用元数据，此字段仅保存配置，执行时不判定"
-              >
-                <Select
-                  mode="tags"
-                  maxCount={1}
-                  options={TOOL_OPTIONS}
-                  placeholder="选择或输入工具名；选「无」则不保存工具配置"
-                />
-              </Form.Item>
-              {toolEnabled ? (
-                <Form.Item
-                  name="expected_tool_args"
-                  label="工具参数（JSON）"
-                  extra="P8 暂不判定，仅保存配置"
-                >
-                  <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
-                </Form.Item>
-              ) : null}
+              <ExpectedToolsField hint="P8 链路拿不到工具调用元数据，仅保存配置。" />
               <ExpectedFactsField />
               <Form.Item name="expectedScript" label="预期生成话术（可选，用于对比 / 人工判定）">
                 <ExpandableTextArea rows={4} title="编辑预期生成话术" />
@@ -1237,23 +1298,7 @@ export default function CasesPage() {
                 <Input.TextArea rows={3} />
               </Form.Item>
 
-              <Form.Item
-                name="expected_tool"
-                label="预期工具"
-                tooltip="选「无」则本次评测不生成工具调用断言；其他工具名可直接输入"
-              >
-                <Select
-                  mode="tags"
-                  maxCount={1}
-                  options={TOOL_OPTIONS}
-                  placeholder="选择或输入工具名；选「无」不做工具调用评测"
-                />
-              </Form.Item>
-              {toolEnabled ? (
-                <Form.Item name="expected_tool_args" label="工具参数（JSON）">
-                  <Input.TextArea rows={3} placeholder='{"customer_id":"C1020"}' />
-                </Form.Item>
-              ) : null}
+              <ExpectedToolsField />
               <Row gutter={16}>
                 <Col span={12}>
                   <Form.Item

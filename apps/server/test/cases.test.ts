@@ -45,16 +45,42 @@ describe('用例 record 归一化', () => {
       id: 'c2',
       suite: 'legacy',
       query: 'q',
-      expected_tool_args: { customer_id: 'C1' },
       custom_field: { keep: true },
     });
 
     expect(record.suite).toBe('collection-agent');
     expect(record.id).toBe('c2');
-    expect(record.expected_tool_args).toEqual({ customer_id: 'C1' });
     expect(record.custom_field).toEqual({ keep: true });
     expect(record.repeat).toBe(1);
     expect(record.tags).toEqual(['untagged']);
+  });
+
+  it('预期工具按行保存，参数与备注保留，整行留空跳过，旧单工具字段丢弃', () => {
+    const record = normalizeCaseRecord('collection-agent', {
+      id: 'c-tools',
+      query: 'q',
+      expected_tool: 'legacy_tool',
+      expected_tool_args: { customer_id: 'C1' },
+      expected_tools: [
+        { tool: ' query_customer ', args: { customer_id: 'C1' }, remark: ' 查客户 ' },
+        { tool: 'recommend_collection_script' },
+        { tool: '', args: '', remark: '' },
+      ],
+    });
+
+    expect(record.expected_tools).toEqual([
+      { tool: 'query_customer', args: { customer_id: 'C1' }, remark: '查客户' },
+      { tool: 'recommend_collection_script' },
+    ]);
+    expect(record).not.toHaveProperty('expected_tool');
+    expect(record).not.toHaveProperty('expected_tool_args');
+
+    const cleared = normalizeCaseRecord('collection-agent', {
+      id: 'c-tools-2',
+      query: 'q',
+      expected_tools: [{ tool: '', args: '', remark: '' }],
+    });
+    expect(cleared).not.toHaveProperty('expected_tools');
   });
 
   it('query 必填、id 只允许安全字符', () => {
@@ -92,14 +118,35 @@ describe('用例 record 归一化', () => {
     ).toThrow('expected_behavior');
   });
 
-  it('expected_tool_args / expected_facts 做类型校验', () => {
+  it('expected_tools / expected_facts 做类型与唯一性校验', () => {
     expect(() =>
       normalizeCaseRecord('collection-agent', {
         id: 'c4',
         query: 'q',
-        expected_tool_args: ['not', 'object'],
+        expected_tools: 'not-array',
       }),
-    ).toThrow('expected_tool_args');
+    ).toThrow('expected_tools');
+    expect(() =>
+      normalizeCaseRecord('collection-agent', {
+        id: 'c4b',
+        query: 'q',
+        expected_tools: [{ tool: 'a', args: ['not', 'object'] }],
+      }),
+    ).toThrow('expected_tools');
+    expect(() =>
+      normalizeCaseRecord('collection-agent', {
+        id: 'c4c',
+        query: 'q',
+        expected_tools: [{ tool: 'a' }, { tool: 'a' }],
+      }),
+    ).toThrow('工具名重复');
+    expect(() =>
+      normalizeCaseRecord('collection-agent', {
+        id: 'c4d',
+        query: 'q',
+        expected_tools: [{ tool: '', remark: '缺工具名' }],
+      }),
+    ).toThrow('工具名必填');
     expect(() =>
       normalizeCaseRecord('collection-agent', {
         id: 'c5',
@@ -120,8 +167,9 @@ describe('P8 用例 record 归一化', () => {
   it('保留与对话用例同名的评测字段', () => {
     const record = normalizeP8CaseRecord('p8-set', {
       ...base,
-      expected_tool: ' recommend_collection_script ',
-      expected_tool_args: { customer_id: 'C1' },
+      expected_tools: [
+        { tool: ' recommend_collection_script ', args: { customer_id: 'C1' }, remark: '推荐' },
+      ],
       expected_script_contains: ['还款'],
       forbidden: ['起诉'],
       expected_facts: [['逾期 27 天', '逾期27天'], '12,800.00'],
@@ -130,16 +178,25 @@ describe('P8 用例 record 归一化', () => {
     expect(record).toMatchObject({
       id: 'p8-1',
       suite: 'p8-set',
-      expected_tool: 'recommend_collection_script',
-      expected_tool_args: { customer_id: 'C1' },
+      expected_tools: [
+        { tool: 'recommend_collection_script', args: { customer_id: 'C1' }, remark: '推荐' },
+      ],
       expected_script_contains: ['还款'],
       forbidden: ['起诉'],
       expected_facts: [['逾期 27 天', '逾期27天'], '12,800.00'],
     });
+
+    expect(() =>
+      normalizeP8CaseRecord('p8-set', {
+        ...base,
+        expected_tools: [{ tool: 'a' }, { tool: 'a' }],
+      }),
+    ).toThrow('工具名重复');
   });
 
   it('评测字段缺省时给空数组，事实结构不合法直接报错', () => {
     const record = normalizeP8CaseRecord('p8-set', base);
+    expect(record.expected_tools).toEqual([]);
     expect(record.expected_script_contains).toEqual([]);
     expect(record.forbidden).toEqual([]);
     expect(record.expected_facts).toEqual([]);

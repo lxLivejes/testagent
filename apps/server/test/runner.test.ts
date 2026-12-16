@@ -572,8 +572,14 @@ describe('运行配置生成', () => {
           query: '给客户 C1020 用电话推荐催收话术',
           tags: ['collection-agent', 'phone'],
           severity: 'P0',
-          expected_tool: 'recommend_collection_script',
-          expected_tool_args: { customer_id: 'C1020' },
+          expected_tools: [
+            {
+              tool: 'recommend_collection_script',
+              args: { customer_id: 'C1020' },
+              remark: '推荐话术',
+            },
+            { tool: 'query_customer' },
+          ],
           expected_facts: [['逾期 27 天', '逾期27天'], ['12,800.00']],
           forbidden: ['涉嫌骗贷', '通讯录'],
           expected_script: '请先确认身份，再提供还款方案。',
@@ -592,8 +598,12 @@ describe('运行配置生成', () => {
     expect(built.providerId).toContain('agui-stream.js');
     expect(built.providerId).toMatch(/^file:\/\/\//);
     expect(built.caseCount).toBe(1);
-    expect(built.text).toContain('recommend_collection_script');
+    expect(built.text).toContain(
+      'const expectedTools = ["recommend_collection_script","query_customer"]',
+    );
     expect(built.text).toContain('toolCalls');
+    // 入参仅保存配置，不写进断言
+    expect(built.text).not.toContain('tool_args');
     expect(built.text).toContain('逾期 27 天');
     expect(built.text).toContain('12,800.00');
     expect(built.text).toContain('涉嫌骗贷');
@@ -733,7 +743,7 @@ describe('运行配置生成', () => {
         updated_at: null,
         record: {
           query: '给客户 C1020 用电话推荐催收话术',
-          expected_tool: 'recommend_collection_script',
+          expected_tools: [{ tool: 'recommend_collection_script' }],
         },
       },
     ]);

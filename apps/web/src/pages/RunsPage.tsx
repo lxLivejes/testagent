@@ -238,33 +238,35 @@ function joinReasonSegments(segments: ReactNode[]) {
 function renderToolMetricReason(detail: {
   reason: string;
   toolCalls?: string[];
-  expectedTool?: string | null;
+  expectedTools?: string[];
 }) {
   const calls = detail.toolCalls ?? [];
-  const expected = detail.expectedTool ?? null;
-  const missing = Boolean(expected) && !calls.includes(expected!);
-  const extra = expected ? calls.filter((name) => name !== expected) : [];
+  const expected = detail.expectedTools ?? [];
+  const missing = expected.filter((name) => !calls.includes(name));
+  const extra = expected.length ? calls.filter((name) => !expected.includes(name)) : [];
   const base = detail.reason === '-' ? '' : detail.reason;
+  const missingText = missing.length ? `未调用 ${missing.join('、')}` : '';
   const rest = base
     .split('；')
-    .filter((part) => part && !(missing && part === `未调用 ${expected}`))
+    .filter((part) => part && part !== missingText)
     .join('；');
   const segments: ReactNode[] = [];
-  if (missing) {
+  if (missing.length) {
     segments.push(
       <Typography.Text key="missing" type="danger">
-        未调用 {expected}
+        {missingText}
       </Typography.Text>,
     );
   }
   if (rest) {
     segments.push(<span key="reason">{renderReasonText(rest)}</span>);
   }
-  if (expected) {
-    if (calls.includes(expected)) {
+  if (expected.length) {
+    const called = expected.filter((name) => calls.includes(name));
+    if (called.length) {
       segments.push(
         <Typography.Text key="called" type="success">
-          已调用：{expected}
+          已调用：{called.join('、')}
         </Typography.Text>,
       );
     } else if (!calls.length) {
@@ -283,7 +285,7 @@ function renderToolMetricReason(detail: {
     }
   } else {
     segments.push(
-      <Typography.Text key="called" type={missing ? 'secondary' : 'success'}>
+      <Typography.Text key="called" type={missing.length ? 'secondary' : 'success'}>
         {toolCallsNote(calls)}
       </Typography.Text>,
     );
@@ -1009,7 +1011,7 @@ export default function RunsPage() {
     score: string;
     reason: string;
     toolCalls?: string[];
-    expectedTool?: string | null;
+    expectedTools?: string[];
     expectedFacts?: string[];
     missingFacts?: string[];
   }
@@ -1039,7 +1041,7 @@ export default function RunsPage() {
     weights: Record<string, number>,
     detail: {
       toolCalls?: string[];
-      expectedTool?: string | null;
+      expectedTools?: string[];
       expectedFacts?: string[];
       missingFacts?: string[];
     },
@@ -1050,7 +1052,7 @@ export default function RunsPage() {
       score: score === null ? '-' : `${(score * 100).toFixed(0)}%`,
       reason: metricReasons?.[metric]?.join('；') || '-',
       ...(metric === 'tool'
-        ? { toolCalls: detail.toolCalls, expectedTool: detail.expectedTool }
+        ? { toolCalls: detail.toolCalls, expectedTools: detail.expectedTools }
         : {}),
       ...(metric === 'facts'
         ? { expectedFacts: detail.expectedFacts, missingFacts: detail.missingFacts }
@@ -1451,10 +1453,10 @@ export default function RunsPage() {
                           : row.caseItem.metricReasons;
                       const toolCalls =
                         row.kind === 'attempt' ? row.attempt.toolCalls : row.caseItem.toolCalls;
-                      const expectedTool =
+                      const expectedTools =
                         row.kind === 'attempt'
-                          ? row.attempt.expectedTool
-                          : row.caseItem.expectedTool;
+                          ? row.attempt.expectedTools
+                          : row.caseItem.expectedTools;
                       const expectedFacts =
                         row.kind === 'attempt'
                           ? row.attempt.expectedFacts
@@ -1470,7 +1472,7 @@ export default function RunsPage() {
                           columns={metricColumns}
                           dataSource={metricRows(metrics, reasons, weights, {
                             toolCalls,
-                            expectedTool,
+                            expectedTools,
                             expectedFacts,
                             missingFacts,
                           })}
@@ -1683,8 +1685,18 @@ export default function RunsPage() {
                                   title: '说明',
                                   dataIndex: 'reason',
                                   render: (value: string, record: ScoreBreakdownRow) => {
-                                    // 维度不涉及（如未配置工具/事实评测）时不展示具体说明
-                                    if (record.dimension === null) return '-';
+                                    // 维度不涉及（如未配置工具/事实评测）时不展示具体说明；
+                                    // 但工具不涉及却实际调用了工具时，备注实际调用情况便于人工判定
+                                    if (record.dimension === null) {
+                                      if (record.name === 'tool' && attempt.toolCalls?.length) {
+                                        return (
+                                          <Typography.Text type="warning">
+                                            实际调用到工具：{attempt.toolCalls.join('、')}
+                                          </Typography.Text>
+                                        );
+                                      }
+                                      return '-';
+                                    }
                                     // tool/facts 的渲染器会自行拼接已调用工具 / 命中事实，
                                     // 这里取原始原因，避免复用 breakdown.reason 时重复追加
                                     const rawReason =
@@ -1697,7 +1709,7 @@ export default function RunsPage() {
                                           ? renderToolMetricReason({
                                               reason: rawReason,
                                               toolCalls: attempt.toolCalls,
-                                              expectedTool: attempt.expectedTool,
+                                              expectedTools: attempt.expectedTools,
                                             })
                                           : record.name === 'facts'
                                             ? renderFactsMetricReason({

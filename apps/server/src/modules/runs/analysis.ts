@@ -185,20 +185,24 @@ function toolCallsOf(row: Json): string[] {
   return names;
 }
 
-/** 从 tool 断言的 JS 代码中还原预期工具名；历史结果没有独立字段，只能读断言源码 */
-function expectedToolOf(assertionValue: unknown): string | null {
+/** 从 tool 断言的 JS 代码中还原预期工具名列表；结果行没有独立字段，只能读断言源码 */
+function expectedToolsOf(assertionValue: unknown): string[] {
   const value = text(assertionValue);
-  const match = value.match(/const exp = (\{[^\n]*\});/);
-  if (!match) return null;
+  const match = value.match(/const expectedTools = (\[[^\n]*\]);/);
+  if (!match) return [];
   try {
     const parsed: unknown = JSON.parse(match[1]!);
-    if (isObject(parsed) && typeof parsed.tool === 'string' && parsed.tool.trim()) {
-      return parsed.tool.trim();
+    if (!Array.isArray(parsed)) return [];
+    const names: string[] = [];
+    for (const item of parsed) {
+      const name = text(item).trim();
+      if (name && !names.includes(name)) names.push(name);
     }
+    return names;
   } catch {
     // 断言源码格式不符时按未知处理，不影响评分
+    return [];
   }
-  return null;
 }
 
 function normalizeText(value: string): string {
@@ -256,7 +260,7 @@ interface AttemptItem {
   reasons: string[];
   score: number | null;
   toolCalls: string[];
-  expectedTool: string | null;
+  expectedTools: string[];
   expectedFacts: string[];
   missingFacts: string[];
 }
@@ -280,7 +284,7 @@ interface GroupItem {
   metrics: Record<string, { sum: number; count: number }>;
   metricReasons: Record<string, string[]>;
   toolCalls: string[];
-  expectedTool: string | null;
+  expectedTools: string[];
   expectedFacts: string[];
   missingFacts: string[];
   tokens: number;
@@ -299,8 +303,8 @@ export interface AnalysisAttempt {
   reasons: string[];
   /** 本次执行实际调用到的工具名（去重保序） */
   toolCalls: string[];
-  /** 用例配置的预期工具；无工具评测时为 null */
-  expectedTool: string | null;
+  /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
+  expectedTools: string[];
   /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
   expectedFacts: string[];
   /** 本次执行未命中的关键事实标签 */
@@ -333,8 +337,8 @@ export interface AnalysisCase {
   metricReasons: Record<string, string[]>;
   /** 各次执行实际调用到的工具名并集（去重保序） */
   toolCalls: string[];
-  /** 用例配置的预期工具；无工具评测时为 null */
-  expectedTool: string | null;
+  /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
+  expectedTools: string[];
   /** 用例配置的关键事实标签（同组可选表述以 / 连接） */
   expectedFacts: string[];
   /** 各次执行未命中的关键事实标签并集 */
@@ -437,7 +441,7 @@ export function analyzePromptfooResult(
         metrics: {},
         metricReasons: {},
         toolCalls: [],
-        expectedTool: null,
+        expectedTools: [],
         expectedFacts: [],
         missingFacts: [],
         tokens: 0,
@@ -461,7 +465,7 @@ export function analyzePromptfooResult(
       reasons: [],
       score: null,
       toolCalls,
-      expectedTool: null,
+      expectedTools: [],
       expectedFacts: [],
       missingFacts: [],
     };
@@ -503,10 +507,9 @@ export function analyzePromptfooResult(
       const metric = text(assertion.metric);
       if (!metric) continue;
       if (metric === 'tool') {
-        const expectedTool = expectedToolOf(assertion.value);
-        if (expectedTool) {
-          if (!attempt.expectedTool) attempt.expectedTool = expectedTool;
-          if (!item.expectedTool) item.expectedTool = expectedTool;
+        for (const tool of expectedToolsOf(assertion.value)) {
+          if (!attempt.expectedTools.includes(tool)) attempt.expectedTools.push(tool);
+          if (!item.expectedTools.includes(tool)) item.expectedTools.push(tool);
         }
       }
       if (metric === 'facts' && !attempt.expectedFacts.length) {
@@ -580,7 +583,7 @@ export function analyzePromptfooResult(
       metricReasons: attempt.metricReasons,
       reasons: attempt.reasons.slice(0, 3),
       toolCalls: attempt.toolCalls,
-      expectedTool: attempt.expectedTool,
+      expectedTools: attempt.expectedTools,
       expectedFacts: attempt.expectedFacts,
       missingFacts: attempt.missingFacts,
     })),
@@ -600,7 +603,7 @@ export function analyzePromptfooResult(
     metrics: finalizeMetrics(item.metrics),
     metricReasons: item.metricReasons,
     toolCalls: item.toolCalls,
-    expectedTool: item.expectedTool,
+    expectedTools: item.expectedTools,
     expectedFacts: item.expectedFacts,
     missingFacts: item.missingFacts,
     tokens: item.tokens,

@@ -18,7 +18,7 @@ interface RowOptions {
   output?: string;
   providerErrors?: string[];
   toolCalls?: string[];
-  expectedTool?: string;
+  expectedTools?: string[];
   expectedFacts?: Array<string | string[]>;
 }
 
@@ -30,9 +30,9 @@ function makeRow(options: RowOptions): Record<string, unknown> {
     assertion: {
       type: 'javascript',
       metric,
-      ...(metric === 'tool' && options.expectedTool
+      ...(metric === 'tool' && options.expectedTools
         ? {
-            value: `const exp = ${JSON.stringify({ tool: options.expectedTool, tool_args: {} })};\nconst res = {};`,
+            value: `const expectedTools = ${JSON.stringify(options.expectedTools)};\nconst res = {};`,
           }
         : {}),
       ...(metric === 'facts' && options.expectedFacts
@@ -232,46 +232,46 @@ describe('Promptfoo 结果评分分析', () => {
     expect(analysis.cases[0]?.actualScripts).toEqual(['实际第一句。实际第二句。', '实际第三次。']);
   });
 
-  it('提取每次执行实际调用的工具与预期工具，供详情展示与缺失标红', () => {
+  it('提取每次执行实际调用的工具与预期工具列表，供详情展示与缺失标红', () => {
     const result = wrap([
       makeRow({
         id: 'col-1',
         metrics: { tool: 1 },
         metricReasons: { tool: '工具调用正确' },
-        expectedTool: 'getCustomer',
+        expectedTools: ['getCustomer', 'listBills'],
         toolCalls: ['getCustomer', 'listBills', 'getCustomer'],
       }),
       makeRow({
         id: 'col-1',
         metrics: { tool: 0 },
         metricReasons: { tool: '未调用 getCustomer' },
-        expectedTool: 'getCustomer',
+        expectedTools: ['getCustomer', 'listBills'],
         toolCalls: ['listBills'],
       }),
       makeRow({
         id: 'col-2',
         metrics: { tool: 0 },
-        metricReasons: { tool: '未调用 getCustomer' },
-        expectedTool: 'getCustomer',
+        metricReasons: { tool: '未调用 getCustomer、listBills' },
+        expectedTools: ['getCustomer', 'listBills'],
       }),
     ]);
 
     const analysis = analyzePromptfooResult(result, 'collection-agent');
     const caseItem = analysis.cases.find((item) => item.id === 'col-1')!;
-    expect(caseItem.expectedTool).toBe('getCustomer');
+    expect(caseItem.expectedTools).toEqual(['getCustomer', 'listBills']);
     expect(caseItem.toolCalls).toEqual(['getCustomer', 'listBills']);
     expect(caseItem.attempts.map((attempt) => attempt.toolCalls)).toEqual([
       ['getCustomer', 'listBills'],
       ['listBills'],
     ]);
-    expect(caseItem.attempts.map((attempt) => attempt.expectedTool)).toEqual([
-      'getCustomer',
-      'getCustomer',
+    expect(caseItem.attempts.map((attempt) => attempt.expectedTools)).toEqual([
+      ['getCustomer', 'listBills'],
+      ['getCustomer', 'listBills'],
     ]);
 
     const noCalls = analysis.cases.find((item) => item.id === 'col-2')!;
     expect(noCalls.toolCalls).toEqual([]);
-    expect(noCalls.expectedTool).toBe('getCustomer');
+    expect(noCalls.expectedTools).toEqual(['getCustomer', 'listBills']);
   });
 
   it('提取关键事实配置与命中 / 缺失结果，供详情标红展示', () => {

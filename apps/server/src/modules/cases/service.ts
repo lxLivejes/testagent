@@ -51,6 +51,46 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+interface ExpectedToolRow {
+  tool: string;
+  args?: Record<string, unknown>;
+  remark?: string;
+}
+
+/** 预期工具：一行一个工具，整行留空跳过；工具名不可重复，args/remark 仅保存不参与判定 */
+function normalizeExpectedTools(value: unknown): ExpectedToolRow[] {
+  if (!Array.isArray(value)) {
+    throw validation('record.expected_tools: 必须是数组');
+  }
+  const result: ExpectedToolRow[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!isPlainObject(item)) {
+      throw validation('record.expected_tools: 每项必须是对象');
+    }
+    const tool = String(item.tool ?? '').trim();
+    const remark = String(item.remark ?? '').trim();
+    const hasArgs = item.args !== undefined && item.args !== null && item.args !== '';
+    // 与测试数据配置一致：整行留空视为未填写，允许保留空行
+    if (!tool && !remark && !hasArgs) continue;
+    if (!tool) throw validation('record.expected_tools: 工具名必填');
+    if (tool.length > 200) throw validation('record.expected_tools: 工具名不能超过 200 个字符');
+    if (remark.length > 200) throw validation('record.expected_tools: 备注不能超过 200 个字符');
+    if (seen.has(tool)) throw validation(`record.expected_tools: 工具名重复：${tool}`);
+    seen.add(tool);
+    const entry: ExpectedToolRow = { tool };
+    if (hasArgs) {
+      if (!isPlainObject(item.args)) {
+        throw validation('record.expected_tools: 工具参数必须是 JSON 对象');
+      }
+      entry.args = item.args;
+    }
+    if (remark) entry.remark = remark;
+    result.push(entry);
+  }
+  return result;
+}
+
 /** 归一化 record；校验失败抛 VALIDATION_ERROR，由全局 handler 输出 400 */
 export function normalizeCaseRecord(
   suite: string,
@@ -80,7 +120,7 @@ export function normalizeCaseRecord(
   // 策略维度已下线：旧数据里的字段一并丢弃，避免继续参与运行配置
   delete record.expected_strategy_code;
 
-  for (const key of ['title', 'source', 'expected_tool'] as const) {
+  for (const key of ['title', 'source'] as const) {
     if (input[key] === undefined) continue;
     const value = String(input[key]).trim();
     if (value) record[key] = value;
@@ -114,11 +154,13 @@ export function normalizeCaseRecord(
     else delete record.expected_script;
   }
 
-  if (input.expected_tool_args !== undefined) {
-    if (!isPlainObject(input.expected_tool_args)) {
-      throw validation('record.expected_tool_args: 必须是 JSON 对象');
-    }
-    record.expected_tool_args = input.expected_tool_args;
+  // 旧版单工具字段已由 expected_tools 取代
+  delete record.expected_tool;
+  delete record.expected_tool_args;
+  if (input.expected_tools !== undefined) {
+    const tools = normalizeExpectedTools(input.expected_tools);
+    if (tools.length) record.expected_tools = tools;
+    else delete record.expected_tools;
   }
 
   if (input.expected_facts !== undefined) {
