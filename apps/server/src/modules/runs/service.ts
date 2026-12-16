@@ -1,23 +1,27 @@
 import { sql, type Kysely, type Selectable } from 'kysely';
 import type { Database } from '@testagent/db';
-import type {
-  BaselineSummary,
-  Paginated,
-  Run,
-  RunCaseVerdict,
-  RunComparison,
-  RunMark,
-  RunStreamItem,
-  RunStreamsResponse,
-  SetRunVerdictInput,
-  VerdictSummary,
+import {
+  formatRunNumber,
+  type BaselineSummary,
+  type Paginated,
+  type Run,
+  type RunCaseVerdict,
+  type RunComparison,
+  type RunMark,
+  type RunReview,
+  type RunStreamItem,
+  type RunStreamsResponse,
+  type SetRunVerdictInput,
+  type VerdictSummary,
 } from '@testagent/shared';
 import { offsetOf, type PaginationQuery } from '../../common/pagination.js';
-import { conflict, notFound } from '../../errors.js';
+import { conflict, notFound, validation } from '../../errors.js';
 import { getBaseline, toBaselineSummary } from '../baselines/service.js';
+import { getJudgePrompt } from '../settings/service.js';
 import {
   analyzePromptfooResult,
   compareAnalysis,
+  extractJudgeReviewItems,
   snapshotWeightsOf,
   type AnalysisResult,
 } from './analysis.js';
@@ -497,6 +501,75 @@ export async function getRunLog(db: Kysely<Database>, id: string, tail: number):
   let text = row?.text ?? '';
   if (tail > 0) text = text.split(/\r?\n/).slice(-tail).join('\n');
   return text;
+}
+
+const REVIEW_MAX_RUNS = 20;
+
+/** 编号输入归一化：接受 RUN0000001 / run1 / 1，返回去重后的正整数序号（保持输入顺序） */
+export function parseRunNumbers(raw: string): number[] {
+  const tokens = raw
+    .split(/[,，\s]+/)
+    .map((token) => token.trim())
+    .filter(Boolean);
+  if (!tokens.length) throw validation('numbers 必填');
+  const seqs: number[] = [];
+  for (const token of tokens) {
+    const match = /^(?:run)?(\d+)$/i.exec(token);
+    const seq = match ? Number(match[1]) : NaN;
+    if (!Number.isSafeInteger(seq) || seq <= 0) throw validation(`编号格式错误：${token}`);
+    if (!seqs.includes(seq)) seqs.push(seq);
+  }
+  if (seqs.length > REVIEW_MAX_RUNS) {
+    throw validation(`numbers 最多 ${REVIEW_MAX_RUNS} 个编号`);
+  }
+  return seqs;
+}
+
+/**
+ * 评审材料接口：按运行编号（单个或多个）返回当前生效 judge 提示词，
+ * 以及每次执行的预期话术、实际话术与 judge 分数；不修改任何数据。
+ * 编号不存在返回 404；运行尚未产生结果时 items 为空。
+ */
+export async function getRunReview(db: Kysely<Database>, numbers: string): Promise<RunReview> {
+  const seqs = parseRunNumbers(numbers);
+  const runRows = await db
+    .selectFrom('runs')
+    .select(['id', 'seq'])
+    .where('seq', 'in', seqs)
+    .execute();
+  const bySeq = new Map(runRows.map((row) => [row.seq, row]));
+  const missing = seqs.filter((seq) => !bySeq.has(seq)).map((seq) => formatRunNumber(seq));
+  if (missing.length) throw notFound(`运行编号不存在：${missing.join('、')}`);
+
+  const ordered = seqs.map((seq) => bySeq.get(seq)!);
+  const resultRows = await db
+    .selectFrom('run_results')
+    .select(['run_id', 'result'])
+    .where(
+      'run_id',
+      'in',
+      ordered.map((row) => row.id),
+    )
+    .execute();
+  const resultByRun = new Map(resultRows.map((row) => [row.run_id, row.result]));
+
+  const judgePrompt = await getJudgePrompt(db);
+  const runs = ordered.map((run) => {
+    const raw = resultByRun.get(run.id);
+    const source =
+      raw &&
+      typeof raw === 'object' &&
+      !Array.isArray(raw) &&
+      (raw as Record<string, unknown>).kind === 'p8'
+        ? ((raw as Record<string, unknown>).analysis ?? { results: [] })
+        : raw;
+    return {
+      runNumber: formatRunNumber(run.seq),
+      runId: run.id,
+      items: raw === undefined ? [] : extractJudgeReviewItems(source),
+    };
+  });
+  return { judgePrompt, runs };
 }
 
 export async function getRunResult(db: Kysely<Database>, id: string): Promise<unknown> {

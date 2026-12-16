@@ -89,6 +89,13 @@ judge 的系统提示词可在页面「配置管理 → 提示词配置」修改
 运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
 该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
 
+### 运行评审材料接口
+
+`GET /api/runs/review?numbers=RUN0000050`（逗号分隔传多个，最多 20 个，兼容 `50` / `run50`）返回当前生效
+judge 提示词与每次执行的 `caseId`、`expectedScript`（预期话术）、`actualScript`（实际话术）、
+`judgeScore`（LLM judge 分数），供外部（如 TestAgent-PI）拉取分析。接口只读，走现有鉴权
+（`Authorization: Bearer <API_TOKEN>`）；编号不存在返回 404，尚未产生结果的运行 `items` 为空。
+
 ### 质量分权重
 
 质量分四维权重（facts 25 / reference 25 / boundary 10 / tool 5）可在页面「配置管理 → 权重配置」覆盖，

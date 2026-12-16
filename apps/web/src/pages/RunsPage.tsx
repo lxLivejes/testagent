@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
   Button,
+  Card,
   Drawer,
   Dropdown,
   Form,
@@ -230,7 +231,10 @@ function joinReasonSegments(segments: ReactNode[]) {
   );
 }
 
-/** 工具维度说明：缺失的预期工具标红，并展示实际调用到的工具 */
+/**
+ * 工具维度说明：缺失的预期工具标红并展示实际调用；
+ * 预期工具之外的调用标黄提醒，但不参与评分、不改变通过率。
+ */
 function renderToolMetricReason(detail: {
   reason: string;
   toolCalls?: string[];
@@ -239,6 +243,7 @@ function renderToolMetricReason(detail: {
   const calls = detail.toolCalls ?? [];
   const expected = detail.expectedTool ?? null;
   const missing = Boolean(expected) && !calls.includes(expected!);
+  const extra = expected ? calls.filter((name) => name !== expected) : [];
   const base = detail.reason === '-' ? '' : detail.reason;
   const rest = base
     .split('；')
@@ -255,11 +260,34 @@ function renderToolMetricReason(detail: {
   if (rest) {
     segments.push(<span key="reason">{renderReasonText(rest)}</span>);
   }
-  segments.push(
-    <Typography.Text key="called" type={missing ? 'secondary' : 'success'}>
-      {toolCallsNote(calls)}
-    </Typography.Text>,
-  );
+  if (expected) {
+    if (calls.includes(expected)) {
+      segments.push(
+        <Typography.Text key="called" type="success">
+          已调用：{expected}
+        </Typography.Text>,
+      );
+    } else if (!calls.length) {
+      segments.push(
+        <Typography.Text key="called" type="secondary">
+          未调用任何工具
+        </Typography.Text>,
+      );
+    }
+    if (extra.length) {
+      segments.push(
+        <Typography.Text key="extra" type="warning">
+          额外调用：{extra.join('、')}（仅提醒，不扣分）
+        </Typography.Text>,
+      );
+    }
+  } else {
+    segments.push(
+      <Typography.Text key="called" type={missing ? 'secondary' : 'success'}>
+        {toolCallsNote(calls)}
+      </Typography.Text>,
+    );
+  }
   return joinReasonSegments(segments);
 }
 
@@ -307,8 +335,13 @@ interface ScoreBreakdownRow {
   reason: string;
 }
 
+type ScoreBreakdownSource = Pick<
+  RunAnalysisCase,
+  'metrics' | 'metricReasons' | 'toolCalls' | 'expectedFacts' | 'missingFacts'
+>;
+
 /** 复刻旧项目 openScoreBreakdown：按存在的维度重新归一化后计算 0–100 总分 */
-function buildScoreBreakdown(row: RunAnalysisCase, weights: Record<string, number>) {
+function buildScoreBreakdown(row: ScoreBreakdownSource, weights: Record<string, number>) {
   const names = Object.keys(weights);
   // 权重为 0 的维度不参与归一化：否则仅剩零权重维度时 weightSum 为 0 会算出 NaN
   const available = names.filter((name) => {
@@ -672,7 +705,12 @@ export default function RunsPage() {
   const setVerdict = useMutation({
     mutationFn: (input: { caseId: string; runIndex: number; verdict: RunCaseVerdict | null }) =>
       api.setRunVerdict(selectedId!, input),
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
+      if (variables.verdict === 'pass') {
+        message.success({ content: '已判断为成功', duration: 2 });
+      } else if (variables.verdict === 'fail') {
+        message.error({ content: '已判断为失败', duration: 2 });
+      }
       void queryClient.invalidateQueries({ queryKey: ['run-analysis', selectedId] });
       void queryClient.invalidateQueries({ queryKey: ['run', selectedId] });
       void queryClient.invalidateQueries({ queryKey: ['runs'] });
@@ -789,6 +827,14 @@ export default function RunsPage() {
       width: 140,
       render: (_value: unknown, row: Run) => (
         <Space size={4} wrap>
+          <Button
+            type="link"
+            size="small"
+            style={{ paddingInline: 4 }}
+            onClick={() => setSelectedId(row.id)}
+          >
+            详情
+          </Button>
           <Dropdown
             trigger={['click']}
             menu={{
@@ -809,14 +855,6 @@ export default function RunsPage() {
               标记
             </Button>
           </Dropdown>
-          <Button
-            type="link"
-            size="small"
-            style={{ paddingInline: 4 }}
-            onClick={() => setSelectedId(row.id)}
-          >
-            详情
-          </Button>
         </Space>
       ),
     },
@@ -1081,10 +1119,19 @@ export default function RunsPage() {
       message.error('编号格式应为 RUN0000001 或数字');
       return;
     }
+    const nextCaseId = caseIdInput.trim() || undefined;
+    const nextCaseName = caseNameInput.trim() || undefined;
+    const unchanged =
+      seq === seqFilter &&
+      nextCaseId === caseIdFilter &&
+      nextCaseName === caseNameFilter &&
+      page === 1;
     setSeqFilter(seq);
-    setCaseIdFilter(caseIdInput.trim() || undefined);
-    setCaseNameFilter(caseNameInput.trim() || undefined);
+    setCaseIdFilter(nextCaseId);
+    setCaseNameFilter(nextCaseName);
     setPage(1);
+    // 条件未变化时 queryKey 不变，显式刷新一次，确保「查询」按钮总会请求后端
+    if (unchanged) void runs.refetch();
   };
 
   return (
@@ -1551,7 +1598,7 @@ export default function RunsPage() {
               title={`人工判定 · ${judgeCase?.id ?? ''}`}
               open={Boolean(judgeCase)}
               onCancel={() => setJudgeCaseId(null)}
-              width={1080}
+              width={1360}
               footer={
                 <ModalFooter
                   cancelText="关闭"
@@ -1566,18 +1613,16 @@ export default function RunsPage() {
                 <Space direction="vertical" style={{ width: '100%' }} size="large">
                   {judgeCase.actualScripts.map((actual, index) => {
                     const verdict = judgeCase.verdicts[index] ?? null;
+                    // 评分明细按本次执行统计；无 attempts 的历史数据回退用例级
+                    const attempt = judgeCase.attempts[index] ?? judgeCase;
+                    const breakdown = buildScoreBreakdown(
+                      attempt,
+                      analysisData?.analysis.quality.weights ?? {},
+                    );
                     return (
-                      <div key={index}>
-                        <div
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 12,
-                            marginBottom: 8,
-                          }}
-                        >
-                          <div>
+                      <div key={index} style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ marginBottom: 8 }}>
                             <Typography.Text strong>第 {index + 1} 次</Typography.Text>
                             {verdict ? null : (
                               <Typography.Text type="secondary" style={{ marginLeft: 8 }}>
@@ -1585,59 +1630,161 @@ export default function RunsPage() {
                               </Typography.Text>
                             )}
                           </div>
-                          <Space size="small">
-                            <Button
-                              size="small"
-                              type={verdict === 'pass' ? 'primary' : 'default'}
-                              disabled={setVerdict.isPending}
-                              onClick={() =>
-                                setVerdict.mutate({
-                                  caseId: judgeCase.id,
-                                  runIndex: index,
-                                  verdict: 'pass',
-                                })
-                              }
-                            >
-                              通过
-                            </Button>
-                            <Button
-                              size="small"
-                              danger
-                              type={verdict === 'fail' ? 'primary' : 'default'}
-                              disabled={setVerdict.isPending}
-                              onClick={() =>
-                                setVerdict.mutate({
-                                  caseId: judgeCase.id,
-                                  runIndex: index,
-                                  verdict: 'fail',
-                                })
-                              }
-                            >
-                              失败
-                            </Button>
-                            {verdict ? (
-                              <Button
-                                size="small"
-                                type="link"
-                                disabled={setVerdict.isPending}
-                                onClick={() =>
-                                  setVerdict.mutate({
-                                    caseId: judgeCase.id,
-                                    runIndex: index,
-                                    verdict: null,
-                                  })
-                                }
-                              >
-                                清除
-                              </Button>
-                            ) : null}
-                          </Space>
+                          {judgeCase.expectedScript ? (
+                            <ScriptDiff expected={judgeCase.expectedScript} actual={actual} />
+                          ) : (
+                            <pre className="cell">{actual || '（无输出）'}</pre>
+                          )}
                         </div>
-                        {judgeCase.expectedScript ? (
-                          <ScriptDiff expected={judgeCase.expectedScript} actual={actual} />
-                        ) : (
-                          <pre className="cell">{actual || '（无输出）'}</pre>
-                        )}
+                        <div style={{ width: 480, flexShrink: 0 }}>
+                          <Card size="small" title="评分明细">
+                            <Table<ScoreBreakdownRow>
+                              size="small"
+                              rowKey="name"
+                              pagination={false}
+                              dataSource={breakdown.rows}
+                              columns={[
+                                {
+                                  title: '维度',
+                                  dataIndex: 'name',
+                                  width: 150,
+                                  render: (value: string) => (
+                                    <div>
+                                      <Typography.Text strong>{value}</Typography.Text>
+                                      {METRIC_LABELS[value] ? (
+                                        <Typography.Text
+                                          type="secondary"
+                                          style={{ display: 'block', fontSize: 12 }}
+                                        >
+                                          {METRIC_LABELS[value]}
+                                        </Typography.Text>
+                                      ) : null}
+                                    </div>
+                                  ),
+                                },
+                                {
+                                  title: '权重',
+                                  dataIndex: 'weight',
+                                  width: 56,
+                                  render: (value: number) => `${value}%`,
+                                },
+                                {
+                                  title: '得分',
+                                  dataIndex: 'dimension',
+                                  width: 64,
+                                  render: (value: number | null) =>
+                                    value === null ? (
+                                      <Typography.Text type="secondary">不涉及</Typography.Text>
+                                    ) : (
+                                      formatPoints(value)
+                                    ),
+                                },
+                                {
+                                  title: '说明',
+                                  dataIndex: 'reason',
+                                  render: (value: string, record: ScoreBreakdownRow) => {
+                                    // 维度不涉及（如未配置工具/事实评测）时不展示具体说明
+                                    if (record.dimension === null) return '-';
+                                    // tool/facts 的渲染器会自行拼接已调用工具 / 命中事实，
+                                    // 这里取原始原因，避免复用 breakdown.reason 时重复追加
+                                    const rawReason =
+                                      attempt.metricReasons?.[record.name]?.join('；') || '-';
+                                    return (
+                                      <div
+                                        style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}
+                                      >
+                                        {record.name === 'tool'
+                                          ? renderToolMetricReason({
+                                              reason: rawReason,
+                                              toolCalls: attempt.toolCalls,
+                                              expectedTool: attempt.expectedTool,
+                                            })
+                                          : record.name === 'facts'
+                                            ? renderFactsMetricReason({
+                                                reason: rawReason,
+                                                expectedFacts: attempt.expectedFacts,
+                                                missingFacts: attempt.missingFacts,
+                                              })
+                                            : renderReasonText(value)}
+                                      </div>
+                                    );
+                                  },
+                                },
+                              ]}
+                            />
+                          </Card>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexDirection: 'column',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: 8,
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Button
+                            size="small"
+                            disabled={setVerdict.isPending}
+                            style={{
+                              background: '#722ed1',
+                              borderColor: '#722ed1',
+                              color: '#fff',
+                              fontWeight: verdict === 'pass' ? 600 : 400,
+                              boxShadow:
+                                verdict === 'pass'
+                                  ? '0 0 0 2px rgba(114, 46, 209, 0.3)'
+                                  : undefined,
+                            }}
+                            onClick={() =>
+                              setVerdict.mutate({
+                                caseId: judgeCase.id,
+                                runIndex: index,
+                                verdict: 'pass',
+                              })
+                            }
+                          >
+                            通过
+                          </Button>
+                          <Button
+                            size="small"
+                            disabled={setVerdict.isPending}
+                            style={{
+                              background: '#fff1f0',
+                              borderColor: '#ffa39e',
+                              color: '#cf1322',
+                              fontWeight: verdict === 'fail' ? 600 : 400,
+                              boxShadow:
+                                verdict === 'fail' ? '0 0 0 2px rgba(255, 77, 79, 0.3)' : undefined,
+                            }}
+                            onClick={() =>
+                              setVerdict.mutate({
+                                caseId: judgeCase.id,
+                                runIndex: index,
+                                verdict: 'fail',
+                              })
+                            }
+                          >
+                            失败
+                          </Button>
+                          {verdict ? (
+                            <Button
+                              size="small"
+                              type="link"
+                              disabled={setVerdict.isPending}
+                              onClick={() =>
+                                setVerdict.mutate({
+                                  caseId: judgeCase.id,
+                                  runIndex: index,
+                                  verdict: null,
+                                })
+                              }
+                            >
+                              清除
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     );
                   })}

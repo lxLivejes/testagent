@@ -226,6 +226,15 @@ class RecordingRunDriver implements Driver {
         const ids = new Set(indices.map((index) => String(compiled.parameters[index])));
         return { rows: this.store.runs.filter((row) => ids.has(row.id)) };
       }
+      // 评审接口：where "seq" in ($1, $2)
+      const seqInMatch = compiled.sql.match(/"seq"\s+in\s+\(([^)]+)\)/);
+      if (seqInMatch) {
+        const indices = Array.from(seqInMatch[1]!.matchAll(/\$(\d+)/g)).map(
+          (match) => parseInt(match[1]!, 10) - 1,
+        );
+        const seqs = new Set(indices.map((index) => Number(compiled.parameters[index])));
+        return { rows: this.store.runs.filter((row) => seqs.has(row.seq)) };
+      }
       // where "id" = $n：单条查询
       const idIdx = paramIndex(compiled.sql, 'id');
       if (idIdx >= 0) {
@@ -564,6 +573,14 @@ class RecordingRunDriver implements Driver {
       return { rows: [next] };
     }
     if (/from ["']run_results["']/.test(compiled.sql)) {
+      const inMatch = compiled.sql.match(/"run_id"\s+in\s+\(([^)]+)\)/);
+      if (inMatch) {
+        const indices = Array.from(inMatch[1]!.matchAll(/\$(\d+)/g)).map(
+          (match) => parseInt(match[1]!, 10) - 1,
+        );
+        const ids = new Set(indices.map((index) => String(compiled.parameters[index])));
+        return { rows: (this.store.runResults ?? []).filter((row) => ids.has(row.run_id)) };
+      }
       const runId = lastParam(compiled.parameters);
       return {
         rows: (this.store.runResults ?? []).filter((row) => row.run_id === String(runId)),

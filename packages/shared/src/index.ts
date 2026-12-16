@@ -604,6 +604,25 @@ export interface RunAnalysis {
   cases: RunAnalysisCase[];
 }
 
+/** 运行评审材料：judge 提示词 + 每次执行的预期/实际话术与 judge 分数，供外部（PI）分析 */
+export interface RunReviewItem {
+  caseId: string;
+  expectedScript: string | null;
+  actualScript: string;
+  judgeScore: number | null;
+}
+
+export interface RunReviewRun {
+  runNumber: string;
+  runId: string;
+  items: RunReviewItem[];
+}
+
+export interface RunReview {
+  judgePrompt: string;
+  runs: RunReviewRun[];
+}
+
 export type BaselineDiffStatus =
   'regressed' | 'fixed' | 'new' | 'missing' | 'samePass' | 'sameFail';
 

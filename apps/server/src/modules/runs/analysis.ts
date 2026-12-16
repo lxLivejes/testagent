@@ -4,6 +4,7 @@ import {
   type BaselineDiff,
   type BaselineDiffStatus,
   type RunComparison,
+  type RunReviewItem,
 } from '@testagent/shared';
 import { isExecutionErrorRow } from './result.js';
 
@@ -146,6 +147,29 @@ function actualScriptOf(row: Json): string {
   const metadata = isObject(response.metadata) ? response.metadata : {};
   const output = typeof response.output === 'string' ? extractScriptText(response.output) : '';
   return output || text(metadata.script).trim();
+}
+
+/**
+ * 评审接口材料：逐行提取用例编号、预期/实际话术与 judge 分数。
+ * 只读结果 JSON，不参与评分；缺 expected_script 或 judge 分数的行按 null 返回。
+ */
+export function extractJudgeReviewItems(result: unknown): RunReviewItem[] {
+  const items: RunReviewItem[] = [];
+  for (const row of rowsOf(result)) {
+    const meta = caseMeta(row);
+    const expected = text(meta.vars.expected_script).trim();
+    const response = isObject(row.response) ? row.response : {};
+    const metadata = isObject(response.metadata) ? response.metadata : {};
+    const judge = isObject(metadata.judge) ? metadata.judge : {};
+    const score = Number(judge.score);
+    items.push({
+      caseId: meta.id,
+      expectedScript: expected || null,
+      actualScript: actualScriptOf(row),
+      judgeScore: Number.isFinite(score) ? score : null,
+    });
+  }
+  return items;
 }
 
 /** 实际调用到的工具名（去重保序）；provider 把调用记录在 response.metadata.toolCalls */

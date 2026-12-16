@@ -22,6 +22,7 @@ import {
   getRunConfig,
   getRunLog,
   getRunResult,
+  getRunReview,
   getRunStreams,
   getRunView,
   listRuns,
@@ -68,11 +69,20 @@ const ListQuerySchema = PaginationQuerySchema.extend({
 
 const ParamsSchema = z.object({ id: z.string().min(1) });
 const LogQuerySchema = z.object({ tail: z.coerce.number().int().min(0).default(2000) });
+const ReviewQuerySchema = z.object({
+  numbers: z.string().trim().min(1, 'numbers 必填').max(500, 'numbers 过长'),
+});
 
 export function registerRunRoutes(app: FastifyInstance): void {
   app.get('/api/runs', async (request) => {
     const query = ListQuerySchema.parse(request.query);
     return ok(await listRuns(app.db, query));
+  });
+
+  // 评审材料（静态路由需在 /:id 之前注册）：供外部按编号拉取 judge 提示词、分数与话术
+  app.get('/api/runs/review', async (request) => {
+    const { numbers } = ReviewQuerySchema.parse(request.query);
+    return ok(await getRunReview(app.db, numbers));
   });
 
   app.post('/api/runs', async (request, reply) => {

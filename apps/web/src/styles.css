@@ -251,9 +251,10 @@ a {
   opacity: 0.6;
 }
 
-/* 右上角 X：黄底白图标，hover 提亮 */
-button.ant-modal-close,
-button.ant-drawer-close {
+/* 右上角 X：黄底白图标，hover 提亮。
+   选择器需高于 AntD 运行时注入的 .ant-modal .ant-modal-close，否则透明底会覆盖 */
+body .ant-modal .ant-modal-close,
+body .ant-drawer .ant-drawer-close {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -265,12 +266,12 @@ button.ant-drawer-close {
   transition: background 0.2s;
 }
 
-button.ant-modal-close:hover,
-button.ant-modal-close:focus,
-button.ant-modal-close:active,
-button.ant-drawer-close:hover,
-button.ant-drawer-close:focus,
-button.ant-drawer-close:active {
+body .ant-modal .ant-modal-close:hover,
+body .ant-modal .ant-modal-close:focus,
+body .ant-modal .ant-modal-close:active,
+body .ant-drawer .ant-drawer-close:hover,
+body .ant-drawer .ant-drawer-close:focus,
+body .ant-drawer .ant-drawer-close:active {
   background: var(--ta-cancel-hover);
   color: #fff;
 }
