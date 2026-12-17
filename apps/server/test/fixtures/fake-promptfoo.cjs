@@ -48,6 +48,9 @@ for (const arg of process.argv.slice(2)) {
 process.stdout.write(
   `fake promptfoo: judge prompt bytes=${Buffer.byteLength(process.env.EVAL_JUDGE_PROMPT ?? '', 'utf8')}\n`,
 );
+process.stdout.write(
+  `fake promptfoo: script fields bytes=${Buffer.byteLength(process.env.EVAL_SCRIPT_FIELDS ?? '', 'utf8')}\n`,
+);
 process.stdout.write(STDOUT);
 if (process.env.FAKE_PROMPTFOO_STUB) {
   // 不退出，挂住等待取消/超时杀进程；需要持续监听以保持进程存活

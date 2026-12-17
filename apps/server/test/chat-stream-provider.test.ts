@@ -19,6 +19,7 @@ function typedStream(events: unknown[], blank = false): string {
 afterEach(() => {
   vi.unstubAllGlobals();
   delete process.env.EVAL_AGENT_CONFIG;
+  delete process.env.EVAL_SCRIPT_FIELDS;
 });
 
 describe('chat-stream provider', () => {
@@ -134,6 +135,119 @@ describe('chat-stream provider', () => {
     const result = await provider.callApi('问题');
 
     expect(result.output).toBe('你好世界');
+  });
+
+  it('delta 中的 JSON 按配置字段顺序拼接话术，原文存入 metadata.rawOutput', async () => {
+    process.env.EVAL_SCRIPT_FIELDS = JSON.stringify([
+      { field: 'coll1', remark: '第一段' },
+      { field: 'coll2' },
+      { field: 'coll3' },
+    ]);
+    const payload = JSON.stringify({
+      custid: '1234',
+      name: '1234',
+      coll1: '第一段，',
+      coll2: '第二段，',
+      coll3: '第三段。',
+    });
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        typedStream([
+          { delta: '先分析一下 {"ignore":true}', id: 'master_agent:text', type: 'thinking' },
+          { delta: payload.slice(0, 20), id: 'answer:text', type: 'answer' },
+          { delta: payload.slice(20), id: 'answer:text', type: 'answer' },
+        ]),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: BASE_CONFIG });
+    const result = await provider.callApi('问题');
+
+    expect(result.output).toBe('第一段，第二段，第三段。');
+    expect(result.metadata.rawOutput).toBe(payload);
+    expect(result.metadata.scriptExtract).toEqual({
+      configured: true,
+      fields: ['coll1', 'coll2', 'coll3'],
+      extracted: true,
+      missingFields: [],
+    });
+  });
+
+  it('支持 4 个以上字段、JSON 前后说明文字与对象形态的 delta', async () => {
+    process.env.EVAL_SCRIPT_FIELDS = JSON.stringify([
+      { field: 'coll1' },
+      { field: 'coll2' },
+      { field: 'coll3' },
+      { field: 'coll4' },
+      { field: 'coll5' },
+    ]);
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(
+        typedStream([
+          { delta: '说明文字\n```json\n', type: 'answer' },
+          {
+            delta: { coll5: '五', coll4: '四', coll3: '三', coll2: '二', coll1: '一' },
+            type: 'answer',
+          },
+          { delta: '\n```\n结束', type: 'answer' },
+        ]),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: BASE_CONFIG });
+    const result = await provider.callApi('问题');
+
+    expect(result.output).toBe('一二三四五');
+  });
+
+  it('多个 JSON 对象时优先取包含配置字段的对象，字段缺失按空串跳过', async () => {
+    process.env.EVAL_SCRIPT_FIELDS = JSON.stringify([
+      { field: 'coll1' },
+      { field: 'coll2' },
+      { field: 'coll3' },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          typedStream([
+            { delta: '{"other":1}\n{"coll2":"第二段","coll1":"第一段"}', type: 'answer' },
+          ]),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: BASE_CONFIG });
+    const result = await provider.callApi('问题');
+
+    expect(result.output).toBe('第一段第二段');
+    expect(result.metadata.scriptExtract.missingFields).toEqual(['coll3']);
+  });
+
+  it('提取不到 JSON 时回退原文并记录原因', async () => {
+    process.env.EVAL_SCRIPT_FIELDS = JSON.stringify([{ field: 'coll1' }]);
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response('event: chunk\ndata: {"content":"普通文本回复"}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: BASE_CONFIG });
+    const result = await provider.callApi('问题');
+
+    expect(result.output).toBe('普通文本回复');
+    expect(result.metadata.scriptExtract).toMatchObject({
+      configured: true,
+      extracted: false,
+      error: '未找到可解析的 JSON',
+    });
   });
 });
 

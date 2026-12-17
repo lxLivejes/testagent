@@ -23,6 +23,8 @@ import type {
   Run,
   RunAnalysisResponse,
   RunStreamsResponse,
+  ScriptFieldsInput,
+  ScriptFieldsSettings,
   ScriptQuerySettings,
   ScriptQuerySettingsInput,
   ScriptRulesInput,
@@ -171,6 +173,15 @@ export const api = {
     }),
   resetScriptRulesSettings: () =>
     request<ScriptRulesSettings>('/api/settings/script-rules', { method: 'DELETE' }),
+
+  scriptFieldsSettings: () => request<ScriptFieldsSettings>('/api/settings/script-fields'),
+  saveScriptFieldsSettings: (input: ScriptFieldsInput) =>
+    request<ScriptFieldsSettings>('/api/settings/script-fields', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetScriptFieldsSettings: () =>
+    request<ScriptFieldsSettings>('/api/settings/script-fields', { method: 'DELETE' }),
 
   p8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal'),
   saveP8DealSettings: (input: P8DealConfigInput) =>

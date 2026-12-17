@@ -14,6 +14,8 @@ import {
 import type {
   JudgePromptSettingsInput,
   QualityWeightsSettingsInput,
+  ScriptFieldsInput,
+  ScriptFieldsSettings,
   ScriptQuerySettingsInput,
 } from '@testagent/shared';
 import { api } from '../api';
@@ -303,6 +305,157 @@ function ScriptRuleTab({ field }: { field: RuleField }) {
   );
 }
 
+interface ScriptFieldRow {
+  field?: string;
+  remark?: string;
+}
+
+/**
+ * 对话 API 话术字段配置：从 delta 文本提取 JSON 后按行顺序拼接话术。
+ * 空字段名的行提交前过滤掉，避免误触服务端校验。
+ */
+function ScriptFieldsPanel() {
+  const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
+  const [form] = Form.useForm<{ fields: ScriptFieldRow[] }>();
+
+  const settings = useQuery({
+    queryKey: ['script-fields-settings'],
+    queryFn: api.scriptFieldsSettings,
+    staleTime: 60_000,
+  });
+
+  const applySettings = (data: ScriptFieldsSettings): void => {
+    queryClient.setQueryData(['script-fields-settings'], data);
+    form.setFieldsValue({
+      fields: data.fields.map((item) => ({
+        field: item.field,
+        remark: item.remark ?? '',
+      })),
+    });
+  };
+
+  useEffect(() => {
+    if (!settings.data) return;
+    form.setFieldsValue({
+      fields: settings.data.fields.map((item) => ({
+        field: item.field,
+        remark: item.remark ?? '',
+      })),
+    });
+  }, [settings.data, form]);
+
+  const toInput = (rows: ScriptFieldRow[] | undefined): ScriptFieldsInput => ({
+    fields: (rows ?? [])
+      .map((row) => {
+        const field = (row.field ?? '').trim();
+        const remark = (row.remark ?? '').trim();
+        return remark ? { field, remark } : { field };
+      })
+      .filter((row) => row.field),
+  });
+
+  const save = useMutation({
+    mutationFn: (input: ScriptFieldsInput) => api.saveScriptFieldsSettings(input),
+    onSuccess: (data) => {
+      message.success('已保存话术字段配置，下一次运行生效');
+      applySettings(data);
+    },
+    onError: (error: Error) => message.error('保存失败：' + error.message),
+  });
+
+  const reset = useMutation({
+    mutationFn: () => api.resetScriptFieldsSettings(),
+    onSuccess: (data) => {
+      message.success('已清空话术字段配置');
+      applySettings(data);
+    },
+    onError: (error: Error) => message.error('清空失败：' + error.message),
+  });
+
+  const updatedAt = settings.data?.updatedAt
+    ? new Date(settings.data.updatedAt).toLocaleString('zh-CN')
+    : '未配置';
+  const savedCount = settings.data?.fields.length ?? 0;
+
+  return (
+    <>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        {
+          '对话 API 返回的 delta 文本里提取 JSON，再按下方字段顺序拼接成话术（不额外加分隔符）。字段名对应 JSON key，备注仅说明；行顺序即拼接顺序。未配置字段或提取不到 JSON 时沿用原文。'
+        }
+      </Typography.Paragraph>
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+        {`当前状态：${updatedAt}；已保存 ${savedCount} 个字段`}
+      </Typography.Paragraph>
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={(values) => {
+          if (settings.data) save.mutate(toInput(values.fields));
+        }}
+      >
+        <Form.List name="fields">
+          {(fields, { add, remove }) => (
+            <Space direction="vertical" size={8} style={{ width: '100%' }}>
+              {fields.map(({ key, name, ...restField }) => (
+                <Space key={key} align="start" style={{ display: 'flex' }}>
+                  <Form.Item
+                    {...restField}
+                    name={[name, 'field']}
+                    rules={[{ max: 100, message: '字段名不能超过 100 字' }]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Input placeholder="字段名（JSON key），如 coll1" style={{ width: 260 }} />
+                  </Form.Item>
+                  <Form.Item
+                    {...restField}
+                    name={[name, 'remark']}
+                    rules={[{ max: 200, message: '备注不能超过 200 字' }]}
+                    style={{ marginBottom: 0 }}
+                  >
+                    <Input placeholder="备注（仅说明，不下发）" style={{ width: 320 }} />
+                  </Form.Item>
+                  <Button danger onClick={() => remove(name)}>
+                    删除
+                  </Button>
+                </Space>
+              ))}
+              <Button
+                type="dashed"
+                onClick={() => add({ field: '', remark: '' })}
+                style={{ width: '100%' }}
+              >
+                新增字段
+              </Button>
+            </Space>
+          )}
+        </Form.List>
+        <Space style={{ marginTop: 16 }}>
+          <Button
+            type="primary"
+            htmlType="submit"
+            loading={save.isPending}
+            disabled={!settings.data}
+          >
+            保存
+          </Button>
+          <Popconfirm
+            title="清空话术字段配置？"
+            description="清空后对话 API 输出沿用原文，不再从 JSON 拼接话术。"
+            okText="清空"
+            onConfirm={() => reset.mutate()}
+          >
+            <Button loading={reset.isPending} disabled={!settings.data?.configured}>
+              清空配置
+            </Button>
+          </Popconfirm>
+        </Space>
+      </Form>
+    </>
+  );
+}
+
 function ScriptConfigPanel() {
   return (
     <Tabs
@@ -318,6 +471,11 @@ function ScriptConfigPanel() {
           key: 'forbidden',
           label: RULE_TABS.forbidden.label,
           children: <ScriptRuleTab field="forbidden" />,
+        },
+        {
+          key: 'fields',
+          label: '话术字段配置',
+          children: <ScriptFieldsPanel />,
         },
       ]}
     />

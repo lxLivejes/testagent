@@ -239,6 +239,10 @@ function FlowChart() {
 
       <FlowNode no="6" title="提取话术正文">
         <Line>
+          对话 API 若在「配置管理 → 话术配置 → 话术字段配置」配置了字段，会先从 delta / answer
+          文本提取 JSON，再按字段顺序拼接成话术；未配置或提取不到 JSON 时沿用原文。
+        </Line>
+        <Line>
           取 <Text code>【话术正文】…【话术正文结束】</Text> 之间的内容作为评测对象。
         </Line>
         <Line>无标记时回退全文；断言与 LLM judge 只读这段话术正文。</Line>

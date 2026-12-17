@@ -281,3 +281,89 @@ describe('配置接口：全局话术词库', () => {
     await app.close();
   });
 });
+
+describe('配置接口：对话 API 话术字段配置', () => {
+  it('保存时去空去重并保持顺序，读取、清空与 DELETE', async () => {
+    const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+
+    const empty = await app.inject({ method: 'GET', url: '/api/settings/script-fields' });
+    expect(empty.json().data).toEqual({ fields: [], configured: false, updatedAt: null });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: {
+        fields: [
+          { field: ' coll1 ', remark: ' 第一段 ' },
+          { field: 'coll2', remark: '   ' },
+          { field: 'coll1', remark: '重复字段' },
+          { field: 'coll3' },
+        ],
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().data).toMatchObject({
+      fields: [{ field: 'coll1', remark: '第一段' }, { field: 'coll2' }, { field: 'coll3' }],
+      configured: true,
+    });
+
+    const read = await app.inject({ method: 'GET', url: '/api/settings/script-fields' });
+    expect(read.json().data.fields.map((item: { field: string }) => item.field)).toEqual([
+      'coll1',
+      'coll2',
+      'coll3',
+    ]);
+
+    // 空字段列表等同于未配置：删除记录，前端回到未配置状态
+    const cleared = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: { fields: [] },
+    });
+    expect(cleared.json().data).toEqual({ fields: [], configured: false, updatedAt: null });
+    expect(store.settings).toEqual([]);
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: { fields: [{ field: 'coll1' }] },
+    });
+    const reset = await app.inject({ method: 'DELETE', url: '/api/settings/script-fields' });
+    expect(reset.json().data).toEqual({ fields: [], configured: false, updatedAt: null });
+
+    await app.close();
+  });
+
+  it('空字段名、超长字段名与备注返回 VALIDATION_ERROR', async () => {
+    const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+
+    const blank = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: { fields: [{ field: '   ' }] },
+    });
+    expect(blank.statusCode).toBe(400);
+    expect(blank.json().error).toBe('VALIDATION_ERROR');
+    expect(blank.json().message).toContain('字段名');
+
+    const longField = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: { fields: [{ field: 'x'.repeat(101) }] },
+    });
+    expect(longField.statusCode).toBe(400);
+    expect(longField.json().message).toContain('100');
+
+    const longRemark = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-fields',
+      payload: { fields: [{ field: 'coll1', remark: 'x'.repeat(201) }] },
+    });
+    expect(longRemark.statusCode).toBe(400);
+    expect(longRemark.json().message).toContain('200');
+
+    await app.close();
+  });
+});

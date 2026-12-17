@@ -251,6 +251,26 @@ describe('Promptfoo Runner', () => {
     expect(logged()).toBe(true);
   });
 
+  it('运行开始时把已保存的话术字段配置注入子进程', async () => {
+    const fields = [{ field: 'coll1', remark: '第一段' }, { field: 'coll2' }];
+    const { db, store } = makeStore();
+    store.settings = [{ key: 'script.fields', value: { fields }, updated_at: new Date() }];
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-script-fields'));
+    runner.submit('run-script-fields');
+    expect(await waitForStatus(db, 'run-script-fields')).toBe('succeeded');
+
+    const marker = `script fields bytes=${Buffer.byteLength(JSON.stringify(fields), 'utf8')}`;
+    const logged = () =>
+      store.writes.some(
+        (write) =>
+          /run_logs/.test(write.sql) &&
+          write.parameters.some((param) => String(param).includes(marker)),
+      );
+    await waitFor(logged);
+    expect(logged()).toBe(true);
+  });
+
   it('运行完成时把已保存的权重快照进 analysis，历史运行不随配置变化', async () => {
     const { db, store } = makeStore();
     store.settings = [

@@ -957,6 +957,32 @@ export interface ScriptRulesSettings {
   updatedAt: string | null;
 }
 
+/* ── 对话 API 话术字段配置 ─────────────────────────────────── */
+
+/**
+ * 对话 API 返回的 delta 文本里可能包含 JSON，话术由配置的字段按顺序拼接而成
+ * （如 coll1 + coll2 + coll3，不额外加分隔符），字段数量与名称可自定义。
+ * 字段顺序即拼接顺序；保存时服务端会去空、去重并保留首次出现的顺序。
+ */
+export const ScriptFieldSchema = z.object({
+  field: z.string().trim().min(1, '字段名必填').max(100, '字段名不能超过 100 字'),
+  remark: z.string().trim().max(200, '备注不能超过 200 字').optional(),
+});
+
+export type ScriptField = z.infer<typeof ScriptFieldSchema>;
+
+export const ScriptFieldsSettingsSchema = z.object({
+  fields: z.array(ScriptFieldSchema).max(50, '话术字段最多 50 行').default([]),
+});
+
+export type ScriptFieldsInput = z.input<typeof ScriptFieldsSettingsSchema>;
+
+export interface ScriptFieldsSettings {
+  fields: ScriptField[];
+  configured: boolean;
+  updatedAt: string | null;
+}
+
 /* ── 评分维度权重（质量分） ────────────────────────────────── */
 
 /** 质量分四维权重：用例分 = Σ(维度分 × 权重) / Σ权重，总分为用例分平均 */

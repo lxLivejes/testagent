@@ -40,6 +40,142 @@ function isCompleteJson(lines) {
 }
 
 /**
+ * 读取运行开始时注入的话术字段配置（EVAL_SCRIPT_FIELDS）。
+ * 字段顺序即话术拼接顺序；环境缺失或结构不对时返回空数组，沿用原文口径。
+ */
+function readScriptFields() {
+  const raw = process.env.EVAL_SCRIPT_FIELDS;
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const fields = [];
+    for (const item of parsed) {
+      const name =
+        typeof item === 'string'
+          ? item
+          : item && typeof item === 'object' && typeof item.field === 'string'
+            ? item.field
+            : '';
+      const field = name.trim();
+      if (field && !fields.includes(field)) fields.push(field);
+    }
+    return fields;
+  } catch {
+    return [];
+  }
+}
+
+/** 从 start 位置的 '{' 找配对的 '}'，跳过字符串与转义字符，避免花括号误判 */
+function findJsonEnd(text, start) {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+/** 提取文本里所有可解析的 JSON 对象（容忍代码块与前后说明文字） */
+function extractJsonObjects(text) {
+  const objects = [];
+  let i = 0;
+  while (i < text.length) {
+    const start = text.indexOf('{', i);
+    if (start < 0) break;
+    const end = findJsonEnd(text, start);
+    if (end < 0) {
+      i = start + 1;
+      continue;
+    }
+    try {
+      const parsed = JSON.parse(text.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        objects.push(parsed);
+        i = end + 1;
+        continue;
+      }
+    } catch {
+      // 当前范围不是合法 JSON（可能是说明文字里的花括号），继续找内部的
+    }
+    i = start + 1;
+  }
+  return objects;
+}
+
+/**
+ * 从累积回答文本里提取 JSON，按配置字段顺序拼接话术（不额外加分隔符）。
+ * 多个 JSON 时优先取包含配置字段的对象；字段缺失按空串跳过并记录。
+ */
+function extractScriptByFields(rawOutput, fields) {
+  const objects = extractJsonObjects(rawOutput);
+  if (!objects.length) return { ok: false, error: '未找到可解析的 JSON' };
+  const hasAnyField = (obj) =>
+    fields.some((field) => Object.prototype.hasOwnProperty.call(obj, field));
+  const obj = objects.find(hasAnyField) ?? objects[0];
+  const missingFields = [];
+  const script = fields
+    .map((field) => {
+      const value = obj[field];
+      if (value === undefined || value === null) {
+        missingFields.push(field);
+        return '';
+      }
+      return typeof value === 'string' ? value : String(value);
+    })
+    .join('');
+  return { ok: true, script, missingFields };
+}
+
+/**
+ * 对话 API 输出后处理：
+ * - 未配置字段：保持原行为，原文即 output；
+ * - 已配置字段：提取 JSON 并按字段拼接，原始回答与提取状态写入 metadata；
+ * - 提取不到 JSON 时回退原文，避免解析失败导致用例直接空输出。
+ */
+function finalizeScriptOutput(rawOutput, fields) {
+  const raw = String(rawOutput ?? '');
+  if (!fields.length) return { output: raw, metadata: {} };
+  const extracted = extractScriptByFields(raw, fields);
+  if (!extracted.ok) {
+    return {
+      output: raw,
+      metadata: {
+        rawOutput: raw,
+        scriptExtract: { configured: true, fields, extracted: false, error: extracted.error },
+      },
+    };
+  }
+  return {
+    output: extracted.script,
+    metadata: {
+      rawOutput: raw,
+      scriptExtract: {
+        configured: true,
+        fields,
+        extracted: true,
+        missingFields: extracted.missingFields,
+      },
+    },
+  };
+}
+
+/**
  * 对话接口 provider（可配置）。
  *
  * 默认契约（不配置时）：
@@ -86,6 +222,7 @@ module.exports = class ChatStreamProvider {
   async callApi(prompt, context) {
     const cfg = resolveAgentConfig(this.config);
     if (!cfg.baseUrl) throw new Error('缺少 Agent 的 baseUrl（或 TESTAGENT_BASE_URL）');
+    const scriptFields = readScriptFields();
 
     let token = await resolveToken(cfg);
     const url = apiUrl(cfg.baseUrl, cfg.chatPath || '/api/chat/stream');
@@ -136,15 +273,18 @@ module.exports = class ChatStreamProvider {
       const answer = getPath(json, cfg.response.answerPath);
       const toolCalls = getPath(json, cfg.response.toolCallsPath);
       const toolResults = getPath(json, cfg.response.toolResultsPath);
-      const output = answer === undefined || answer === null ? '' : String(answer);
+      const finalized = finalizeScriptOutput(
+        answer === undefined || answer === null ? '' : String(answer),
+        scriptFields,
+      );
       const judge = await judgeAnswer(
         context,
         Array.isArray(toolResults) ? toolResults : [],
-        output,
+        finalized.output,
         cfg.baseUrl,
       );
       return {
-        output,
+        output: finalized.output,
         metadata: {
           format,
           answerPath: cfg.response.answerPath,
@@ -152,6 +292,7 @@ module.exports = class ChatStreamProvider {
           toolResults: Array.isArray(toolResults) ? toolResults : [],
           errors: [],
           judge,
+          ...finalized.metadata,
           raw: answer === undefined ? json : undefined,
           url,
           request: body,
@@ -191,7 +332,15 @@ module.exports = class ChatStreamProvider {
           getPath(evt.data, 'delta') ??
           getPath(evt.data, 'text') ??
           (typeof evt.data === 'string' ? evt.data : undefined);
-        if (content !== undefined && content !== null) answer += String(content);
+        if (content !== undefined && content !== null) {
+          // delta 直接是 JSON 对象时转成字符串，后续按文本统一提取 JSON
+          answer +=
+            typeof content === 'string'
+              ? content
+              : typeof content === 'object'
+                ? JSON.stringify(content)
+                : String(content);
+        }
       } else if (type === toolCallEvent) toolCalls.push(evt.data);
       else if (type === toolResultEvent) toolResults.push(evt.data);
       else if (type === errorEvent) errors.push(evt.data);
@@ -262,16 +411,18 @@ module.exports = class ChatStreamProvider {
       }
     }
 
-    const judge = await judgeAnswer(context, toolResults, answer, cfg.baseUrl);
+    const finalized = finalizeScriptOutput(answer, scriptFields);
+    const judge = await judgeAnswer(context, toolResults, finalized.output, cfg.baseUrl);
     const stream = recorder.result();
     return {
-      output: answer,
+      output: finalized.output,
       metadata: {
         format,
         toolCalls,
         toolResults,
         errors,
         judge,
+        ...finalized.metadata,
         url,
         request: body,
         responseStatus: res.status,

@@ -89,6 +89,14 @@ judge 的系统提示词可在页面「配置管理 → 提示词配置」修改
 运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
 该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
 
+### 话术字段配置
+
+对话 API 的 `output` 可先从 delta / answer 文本里提取 JSON，再按字段顺序拼接成话术（如 `coll1 + coll2 + coll3`）。
+字段在页面「配置管理 → 话术配置 → 话术字段配置」按行维护（字段名 + 备注，行顺序即拼接顺序），
+存 `app_settings`（key = `script.fields`）；运行开始时由 Runner 通过子进程环境 `EVAL_SCRIPT_FIELDS` 注入，
+只影响之后启动的运行。未配置字段或提取不到 JSON 时沿用原文；字段缺失按空串跳过，原始回答与提取状态写入
+`metadata.rawOutput` / `metadata.scriptExtract`，`output` 即为拼接后的话术（断言与 judge 只读它）。
+
 ### 运行评审材料接口
 
 `GET /api/runs/review?numbers=RUN0000050`（逗号分隔传多个，最多 20 个，兼容 `50` / `run50`）返回当前生效

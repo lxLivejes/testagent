@@ -5,6 +5,7 @@ import {
   DEFAULT_QUALITY_WEIGHTS,
   P8DealConfigSchema,
   QualityWeightsSettingsSchema,
+  ScriptFieldsSettingsSchema,
   ScriptRulesSettingsSchema,
   type JudgePromptSettings,
   type JudgePromptSettingsInput,
@@ -13,6 +14,9 @@ import {
   type QualityWeights,
   type QualityWeightsSettings,
   type QualityWeightsSettingsInput,
+  type ScriptField,
+  type ScriptFieldsInput,
+  type ScriptFieldsSettings,
   type ScriptQuerySettings,
   type ScriptQuerySettingsInput,
   type ScriptRulesInput,
@@ -25,6 +29,7 @@ import { parseScriptQuery } from '../script-query/parser.js';
  * - judge.prompt：LLM judge 提示词，未保存时回退内置默认值；
  * - p8.scriptQuery：P8 话术轮询 SQL；
  * - p8.scriptRules：全局话术词库（必须包含 / 禁止出现），仅作用例编辑时引用；
+ * - script.fields：对话 API 话术字段配置，运行开始时注入 provider 用于从 JSON 拼接话术；
  * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联；
  * - eval.weights：质量分维度权重，运行完成时快照进 runs.analysis。
  */
@@ -195,6 +200,81 @@ export async function saveScriptRulesSettings(
 export async function resetScriptRulesSettings(db: Kysely<Database>): Promise<ScriptRulesSettings> {
   await db.deleteFrom('app_settings').where('key', '=', SCRIPT_RULES_KEY).execute();
   return getScriptRulesSettings(db);
+}
+
+/* ── 对话 API 话术字段配置 ───────────────────────────────── */
+
+export const SCRIPT_FIELDS_KEY = 'script.fields';
+
+/** 规范化字段列表：去空、同名字段只保留首次出现，保持配置顺序 */
+function normalizeFieldList(items: ScriptField[]): ScriptField[] {
+  const seen = new Set<string>();
+  const fields: ScriptField[] = [];
+  for (const item of items) {
+    const field = item.field.trim();
+    if (!field || seen.has(field)) continue;
+    seen.add(field);
+    const remark = item.remark?.trim();
+    fields.push(remark ? { field, remark } : { field });
+  }
+  return fields;
+}
+
+function normalizeScriptFields(input: ScriptFieldsInput): ScriptField[] {
+  const parsed = ScriptFieldsSettingsSchema.parse(input);
+  return normalizeFieldList(parsed.fields);
+}
+
+function savedScriptFields(value: unknown): ScriptField[] {
+  // 手工改坏或历史结构一律当空配置，避免运行期按错误字段拼接话术
+  const parsed = ScriptFieldsSettingsSchema.safeParse(value);
+  return parsed.success ? normalizeFieldList(parsed.data.fields) : [];
+}
+
+export async function getScriptFieldsSettings(db: Kysely<Database>): Promise<ScriptFieldsSettings> {
+  const row = await db
+    .selectFrom('app_settings')
+    .selectAll()
+    .where('key', '=', SCRIPT_FIELDS_KEY)
+    .executeTakeFirst();
+  const fields = savedScriptFields(row?.value);
+  return {
+    fields,
+    configured: fields.length > 0,
+    updatedAt: row ? row.updated_at.toISOString() : null,
+  };
+}
+
+export async function saveScriptFieldsSettings(
+  db: Kysely<Database>,
+  input: ScriptFieldsInput,
+): Promise<ScriptFieldsSettings> {
+  const fields = normalizeScriptFields(input);
+  // 全部为空等同于未配置，删行避免留下空对象
+  if (!fields.length) {
+    await db.deleteFrom('app_settings').where('key', '=', SCRIPT_FIELDS_KEY).execute();
+    return getScriptFieldsSettings(db);
+  }
+  const value = { fields };
+  const now = new Date();
+  await db
+    .insertInto('app_settings')
+    .values({ key: SCRIPT_FIELDS_KEY, value, updated_at: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value, updated_at: now }))
+    .execute();
+  return getScriptFieldsSettings(db);
+}
+
+export async function resetScriptFieldsSettings(
+  db: Kysely<Database>,
+): Promise<ScriptFieldsSettings> {
+  await db.deleteFrom('app_settings').where('key', '=', SCRIPT_FIELDS_KEY).execute();
+  return getScriptFieldsSettings(db);
+}
+
+/** 运行开始时取话术字段配置；未配置返回空数组，provider 沿用原有提取口径 */
+export async function getScriptFields(db: Kysely<Database>): Promise<ScriptField[]> {
+  return (await getScriptFieldsSettings(db)).fields;
 }
 
 /* ── P8 交易配置（全局单条） ─────────────────────────────── */

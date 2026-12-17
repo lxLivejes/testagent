@@ -19,7 +19,7 @@ import {
   type ResultSummary,
 } from './modules/runs/result.js';
 import { buildRunCaseSnapshot, type RunRow } from './modules/runs/service.js';
-import { getJudgePrompt, getQualityWeights } from './modules/settings/service.js';
+import { getJudgePrompt, getQualityWeights, getScriptFields } from './modules/settings/service.js';
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
@@ -196,6 +196,8 @@ class Runner {
     const agentConfig = (agent.config ?? {}) as AgentConfig | undefined;
     // 提示词属运行配置，经子进程环境注入，不写 YAML / 日志
     const judgePrompt = await getJudgePrompt(db);
+    // 话术字段配置同样在运行开始时读取并注入，改配置只影响之后启动的运行
+    const scriptFields = await getScriptFields(db);
     // 权重在运行开始时读取并随 analysis 快照落库，改配置不影响历史运行
     const qualityWeights = await getQualityWeights(db);
 
@@ -258,6 +260,7 @@ class Runner {
           PROMPTFOO_DISABLE_TELEMETRY: '1',
           EVAL_AGENT_CONFIG: JSON.stringify(agentConfig),
           EVAL_JUDGE_PROMPT: judgePrompt,
+          EVAL_SCRIPT_FIELDS: JSON.stringify(scriptFields),
         },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],

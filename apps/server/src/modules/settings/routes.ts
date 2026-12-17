@@ -3,6 +3,7 @@ import {
   JudgePromptSettingsSchema,
   P8DealConfigSchema,
   QualityWeightsSettingsSchema,
+  ScriptFieldsSettingsSchema,
   ScriptQuerySettingsSchema,
   ScriptRulesSettingsSchema,
 } from '@testagent/shared';
@@ -11,16 +12,19 @@ import {
   getJudgePromptSettings,
   getP8DealSettings,
   getQualityWeightsSettings,
+  getScriptFieldsSettings,
   getScriptQuerySettings,
   getScriptRulesSettings,
   resetJudgePromptSettings,
   resetP8DealSettings,
   resetQualityWeightsSettings,
+  resetScriptFieldsSettings,
   resetScriptQuerySettings,
   resetScriptRulesSettings,
   saveJudgePromptSettings,
   saveP8DealSettings,
   saveQualityWeightsSettings,
+  saveScriptFieldsSettings,
   saveScriptQuerySettings,
   saveScriptRulesSettings,
 } from './service.js';
@@ -54,6 +58,18 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
   });
 
   app.delete('/api/settings/script-rules', async () => ok(await resetScriptRulesSettings(app.db)));
+
+  // 对话 API 话术字段配置：运行开始时注入 provider，按字段顺序从 JSON 拼接话术
+  app.get('/api/settings/script-fields', async () => ok(await getScriptFieldsSettings(app.db)));
+
+  app.put('/api/settings/script-fields', async (request) => {
+    const input = ScriptFieldsSettingsSchema.parse(request.body);
+    return ok(await saveScriptFieldsSettings(app.db, input));
+  });
+
+  app.delete('/api/settings/script-fields', async () =>
+    ok(await resetScriptFieldsSettings(app.db)),
+  );
 
   // P8 交易配置：全局单条，P8 运行时自动读取；保存时校验报文 / 模板 / 变量结构
   app.get('/api/settings/p8-deal', async () => ok(await getP8DealSettings(app.db)));
