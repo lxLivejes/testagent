@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe('chat-stream provider', () => {
-  it('识别 data.type：只拼接 answer 的 delta，忽略 thinking，且 mode 留空不发送', async () => {
+  it('识别 data.type：只拼接 answer 的 delta，忽略 thinking，默认不发送 mode', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       new Response(
         typedStream([
@@ -57,7 +57,7 @@ describe('chat-stream provider', () => {
       id: 'chat-test',
       config: {
         ...BASE_CONFIG,
-        request: { mode: '', conversationId: true },
+        request: { conversationId: true },
       },
     });
     const result = await provider.callApi('你好');
@@ -69,7 +69,7 @@ describe('chat-stream provider', () => {
       unknown
     >;
     expect(body.message).toBe('你好');
-    // mode=api 会改变目标接口的回答风格，留空时必须不发送
+    // 不再内置 mode，未配置自定义字段时不发送
     expect(body).not.toHaveProperty('mode');
     expect(String(body.conversationId)).toMatch(/^[0-9a-f-]{36}$/);
 
@@ -84,6 +84,39 @@ describe('chat-stream provider', () => {
     expect(result.metadata.responseStatus).toBe(200);
     expect(result.metadata.stream).toContain('调用工具: list_files');
     expect(result.metadata.streamTruncated).toBe(false);
+  });
+
+  it('自定义请求字段与 message 同级写入，message 优先，备注不下发', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response('event: chunk\ndata: {"content":"好"}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({
+      id: 'chat-test',
+      config: {
+        ...BASE_CONFIG,
+        request: {
+          extraBody: { inherited: 'keep' },
+          customFields: [
+            { field: 'team_id', value: '42', remark: '团队' },
+            { field: 'empty', value: '' },
+            { field: 'message', value: '被覆盖' },
+            { field: '   ', value: 'skip' },
+          ],
+        },
+      },
+    });
+    await provider.callApi('真实问题');
+
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body).toEqual({ inherited: 'keep', team_id: '42', empty: '', message: '真实问题' });
   });
 
   it('兼容标准 SSE：event: chunk + content 仍按原口径拼接', async () => {

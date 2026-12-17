@@ -392,7 +392,6 @@ providers:
   - id: ${provider.id}
     label: ${provider.label}
     config:
-      mode: api
       timeoutMs: ${provider.timeoutMs}
 tests:
 ${tests.map(renderTest).join('\n')}`;

@@ -43,7 +43,7 @@ function isCompleteJson(lines) {
  * 对话接口 provider（可配置）。
  *
  * 默认契约（不配置时）：
- *   POST {baseUrl}/api/chat/stream  { message, mode, team_id? }
+ *   POST {baseUrl}/api/chat/stream  { message, team_id? }
  *   SSE: event: chunk / tool_call / tool_result / error
  *   答案 = chunk 事件 data.content 的拼接
  *
@@ -67,8 +67,14 @@ module.exports = class ChatStreamProvider {
   buildBody(prompt, cfg) {
     const req = cfg.request || {};
     const body = { ...(req.extraBody || {}) };
+    // 自定义请求字段与 message 同级写入顶层；空字段名跳过，备注不下发
+    for (const item of req.customFields || []) {
+      const field = typeof item?.field === 'string' ? item.field.trim() : '';
+      if (!field) continue;
+      body[field] = typeof item?.value === 'string' ? item.value : (item?.value ?? '');
+    }
+    // message 最后写入：与自定义字段重名时以 message 为准
     body[req.messageField || 'message'] = prompt;
-    if (req.mode && req.modeField) body[req.modeField] = req.mode;
     if (req.teamId && req.teamIdField) body[req.teamIdField] = req.teamId;
     // 每个用例独立会话，避免上下文串味
     if (req.conversationId) {

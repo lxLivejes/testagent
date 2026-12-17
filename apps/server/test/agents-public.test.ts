@@ -49,6 +49,37 @@ describe('Agent 类型校验', () => {
     );
   });
 
+  it('自定义请求字段：字段必填且 trim，值允许为空，备注可选', () => {
+    const input = AgentInputSchema.parse({
+      name: 'Chat Agent',
+      config: {
+        kind: 'chat',
+        baseUrl: 'http://127.0.0.1:3000',
+        request: {
+          customFields: [
+            { field: ' team_id ', value: '42' },
+            { field: 'empty', value: '', remark: ' 备注 ' },
+          ],
+        },
+      },
+    });
+    expect(input.config.request?.customFields).toEqual([
+      { field: 'team_id', value: '42' },
+      { field: 'empty', value: '', remark: '备注' },
+    ]);
+
+    expect(() =>
+      AgentInputSchema.parse({
+        name: 'Chat Agent',
+        config: {
+          kind: 'chat',
+          baseUrl: 'http://127.0.0.1:3000',
+          request: { customFields: [{ field: '  ', value: 'x' }] },
+        },
+      }),
+    ).toThrow(/字段必填/);
+  });
+
   it('P8 Agent 必须选择 PI 执行环境，并带默认轮询参数', () => {
     expect(() => AgentInputSchema.parse({ name: 'P8 Agent', config: { kind: 'p8' } })).toThrow(
       /执行环境/,

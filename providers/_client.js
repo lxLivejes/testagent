@@ -41,8 +41,6 @@ function defaultAgentConfig() {
     },
     request: {
       messageField: 'message',
-      mode: 'api',
-      modeField: 'mode',
       teamId: process.env.TESTAGENT_TEAM_ID || '',
       teamIdField: 'team_id',
       extraBody: {},
@@ -77,7 +75,7 @@ function readEnvConfig() {
 
 /**
  * 合并三处配置：内置默认值 → YAML provider.config → runner 注入的 EVAL_AGENT_CONFIG。
- * 后者（页面选择的 Agent）优先；YAML 只保留 mode/timeout 这类旧字段的兼容。
+ * 后者（页面选择的 Agent）优先；YAML 只保留 timeout 这类旧字段的兼容。
  */
 function resolveAgentConfig(config = {}) {
   const yaml = {
@@ -93,7 +91,7 @@ function resolveAgentConfig(config = {}) {
           password: config.password,
           token: config.token,
         },
-    request: isObject(config.request) ? config.request : { mode: config.mode },
+    request: isObject(config.request) ? config.request : {},
     response: isObject(config.response)
       ? config.response
       : { format: config.format, answerPath: config.answerPath },

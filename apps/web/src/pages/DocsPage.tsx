@@ -223,9 +223,9 @@ function FlowChart() {
 
       <FlowNode no="5" title="调用对话接口">
         <Line>
-          POST <Text code>Base URL + 对话路径</Text>，请求体带用例输入与可选 mode /
-          conversationId；单次默认 180 秒超时（<Text code>AGENT_RESPONSE_TIMEOUT_MS</Text>{' '}
-          可覆盖）。
+          POST <Text code>Base URL + 对话路径</Text>，请求体带用例输入、可选自定义请求字段（与
+          message 同级）与 conversationId；单次默认 180 秒超时（
+          <Text code>AGENT_RESPONSE_TIMEOUT_MS</Text> 可覆盖）。
         </Line>
         <Line>按 Agent 的响应格式分流：</Line>
         <BranchRow>

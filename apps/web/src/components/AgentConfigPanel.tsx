@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
   Button,
+  Col,
   Form,
   Input,
   Modal,
   Popconfirm,
+  Row,
   Select,
   Space,
   Switch,
@@ -30,8 +32,8 @@ interface AgentFormValues {
   password?: string;
   token?: string;
   format: 'sse' | 'json' | 'agui';
-  /** 请求体 mode 字段；留空表示不发送（部分接口会按 mode 改变回答风格） */
-  mode?: string;
+  /** 自定义请求字段：与 message 同级写入请求体顶层；备注仅说明，不下发 */
+  customFields?: Array<{ field?: string; value?: string; remark?: string }>;
   /** 每次请求生成新的 conversationId */
   conversationId?: boolean;
   /** kind=p8：PI 执行环境编码 */
@@ -58,6 +60,14 @@ function toPayload(values: AgentFormValues): AgentInput {
       },
     };
   }
+  const customFields = (values.customFields ?? [])
+    .map((row) => ({
+      field: (row?.field ?? '').trim(),
+      value: row?.value ?? '',
+      ...(row?.remark?.trim() ? { remark: row.remark.trim() } : {}),
+    }))
+    .filter((row) => row.field);
+
   return {
     name: values.name,
     config: {
@@ -74,8 +84,7 @@ function toPayload(values: AgentFormValues): AgentInput {
       },
       response: { format: values.format },
       request: {
-        // 空串显式覆盖 provider 内置默认的 api，表示不发送 mode
-        mode: (values.mode ?? '').trim(),
+        ...(customFields.length ? { customFields } : {}),
         ...(values.conversationId ? { conversationId: true } : {}),
       },
     },
@@ -126,8 +135,7 @@ export default function AgentConfigPanel() {
         password: '',
         token: '',
         format: editing.config.response.format,
-        // 旧配置没有 request，按 provider 默认值 api 回显，避免保存时意外改成不发送
-        mode: editing.config.request?.mode ?? 'api',
+        customFields: editing.config.request?.customFields ?? [],
         conversationId: Boolean(editing.config.request?.conversationId),
         envCode: editing.config.p8?.envCode,
         scriptEnvCode: editing.config.p8?.scriptEnvCode,
@@ -140,8 +148,7 @@ export default function AgentConfigPanel() {
         format: 'sse',
         chatPath: '/api/chat/stream',
         retrievalPath: '/api/ext-kb/search',
-        // 新 Agent 默认不发送 mode；需要旧接口契约时再填 api
-        mode: '',
+        customFields: [],
         conversationId: false,
       });
     }
@@ -263,7 +270,7 @@ export default function AgentConfigPanel() {
         title={editing ? '编辑 Agent' : '新建 Agent'}
         open={open}
         onCancel={closeModal}
-        width={560}
+        width={720}
         footer={
           <ModalFooter
             confirmText="保存"
@@ -360,11 +367,46 @@ export default function AgentConfigPanel() {
                 <Input placeholder="/api/ext-kb/search" />
               </Form.Item>
               <Form.Item
-                name="mode"
-                label="mode 字段"
-                extra="留空则不发送 mode；部分接口会按 mode 改变回答风格（如精简能力介绍）"
+                label="自定义请求字段"
+                extra="与 message 同级写入请求体顶层（SSE / JSON）；备注仅用于说明，不会下发；与 message 重名时以 message 为准"
               >
-                <Input placeholder="例如 api；留空不发送" />
+                <Form.List name="customFields">
+                  {(fields, { add, remove }) => (
+                    <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                      {fields.map((field) => (
+                        <Row key={field.key} gutter={8} align="middle">
+                          <Col span={7}>
+                            <Form.Item name={[field.name, 'field']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="字段名" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={9}>
+                            <Form.Item name={[field.name, 'value']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="值（可为空）" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={6}>
+                            <Form.Item name={[field.name, 'remark']} style={{ marginBottom: 0 }}>
+                              <Input placeholder="备注（可选）" />
+                            </Form.Item>
+                          </Col>
+                          <Col span={2}>
+                            <Button type="link" danger onClick={() => remove(field.name)}>
+                              删除
+                            </Button>
+                          </Col>
+                        </Row>
+                      ))}
+                      <Button
+                        type="primary"
+                        size="small"
+                        onClick={() => add({ field: '', value: '', remark: '' })}
+                      >
+                        新增字段
+                      </Button>
+                    </Space>
+                  )}
+                </Form.List>
               </Form.Item>
               <Form.Item
                 name="conversationId"

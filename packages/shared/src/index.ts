@@ -17,15 +17,27 @@ export const AgentResponseSchema = z.object({
 });
 
 /**
+ * 自定义请求字段：与 message 同级写入请求体顶层（SSE / JSON）。
+ * - field 必填；value 允许空串；remark 只做页面说明，不下发；
+ * - 与 message 字段重名时以 message 为准（provider 最后写入 message）。
+ */
+export const CustomRequestFieldSchema = z.object({
+  field: z.string().trim().min(1, '字段必填').max(100, '字段不能超过 100 字'),
+  value: z.string().max(2000, '值不能超过 2000 字').default(''),
+  remark: z.string().trim().max(200, '备注不能超过 200 字').optional(),
+});
+
+export type CustomRequestField = z.infer<typeof CustomRequestFieldSchema>;
+
+/**
  * 对话请求体组装（SSE / JSON）：
- * - mode 显式保存空串时表示不发送该字段，避免部分接口按 mode 改变回答风格；
+ * - customFields 与 message 同级写入顶层；
  * - conversationId=true 时每次请求生成新的 UUID。
  */
 export const AgentRequestSchema = z
   .object({
     messageField: z.string().optional(),
-    mode: z.string().optional(),
-    modeField: z.string().optional(),
+    customFields: z.array(CustomRequestFieldSchema).max(50, '自定义请求字段最多 50 行').optional(),
     teamId: z.string().optional(),
     teamIdField: z.string().optional(),
     conversationId: z.boolean().optional(),
