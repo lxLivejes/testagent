@@ -83,11 +83,15 @@ Agent HTTP 请求超时。整体评测超时由 Runner 计算：
 AG-UI 与对话 SSE provider 共用 `providers/judge.js` 的 LLM judge，优先直连 OpenAI 兼容接口：配置 `JUDGE_API_BASE_URL`、`JUDGE_API_KEY`、
 `JUDGE_MODEL`（可选 `JUDGE_TIMEOUT_MS`，默认 120s），请求 `POST {base}/chat/completions`，返回
 `score / passed / dimensions / reason`；未配置时回退到外部 `JUDGE_BASE_URL`（或 `COLLECTION_BASE_URL`）
-的 `/api/judge`。密钥只经环境变量注入，不写 YAML/日志。
+的 `/api/judge`。密钥只经环境变量注入，不写 YAML/日志。judge 按四个话术维度评分：
+`opening`（开场白）、`pressure_point`（核心施压点）、`repayment_guidance`（还款引导）、
+`objection_handling`（异议应对）；四维齐全时综合分 `score` 固定取四维等权平均（四舍五入），
+缺维度或旧格式回退模型返回的 `score`；四维分写入 `metadata.judge.dimensions`。
 
 judge 的系统提示词可在页面「配置管理 → 提示词配置」修改，存 `app_settings`（key = `judge.prompt`）；
 运行开始时由 Runner 通过子进程环境 `EVAL_JUDGE_PROMPT` 注入 provider，不写入 YAML 与日志。
 该提示词只对直连 OpenAI 兼容接口生效；回退外部 judge 服务时由该服务自行管理提示词。
+若此前保存过自定义提示词，需要同步改为四维输出或恢复默认；旧格式仍兼容（按模型返回的 `score` 计分，但没有四维分）。
 
 ### 话术字段配置
 
@@ -97,11 +101,22 @@ judge 的系统提示词可在页面「配置管理 → 提示词配置」修改
 只影响之后启动的运行。未配置字段或提取不到 JSON 时沿用原文；字段缺失按空串跳过，原始回答与提取状态写入
 `metadata.rawOutput` / `metadata.scriptExtract`，`output` 即为拼接后的话术（断言与 judge 只读它）。
 
+### 客户标签策略配置
+
+页面「配置管理 → 话术配置 → 策略配置」维护客户标签与策略指标（默认空配置），存 `app_settings`
+（key = `script.strategies`），接口 `GET / PUT / DELETE /api/settings/script-strategies`。每条策略包含
+`customerTag`（客户标签，唯一）和 `indicators`（指标数组，每项 `{ name, value }`，指标名称与内容均可增删改，
+如：催收类型 / 施压强度 / 还款引导策略 / 关键施压点）。运行开始时 Runner 通过子进程环境
+`EVAL_SCRIPT_STRATEGIES` 注入快照；运行配置把用例标签写入 `vars.case_tags`（JSON 字符串），provider
+按用例标签匹配 `customerTag`，命中后把 `customer_tag` 与 `customer_strategy` 一并传给 judge 作为四维评分依据；
+未命中或未配置策略时仍按四维打分，但不下发客户策略字段。LLM judge 四维分数在运行详情（展开维度明细与
+人工判定弹窗「评分明细」）展示。
+
 ### 运行评审材料接口
 
 `GET /api/runs/review?numbers=RUN0000050`（逗号分隔传多个，最多 20 个，兼容 `50` / `run50`）返回当前生效
 judge 提示词与每次执行的 `caseId`、`expectedScript`（预期话术）、`actualScript`（实际话术）、
-`judgeScore`（LLM judge 分数），供外部（如 TestAgent-PI）拉取分析。接口只读，走现有鉴权
+`judgeScore`（LLM judge 分数）、`judgeDimensions`（四维话术评分，缺省为 `null`），供外部（如 TestAgent-PI）拉取分析。接口只读，走现有鉴权
 （`Authorization: Bearer <API_TOKEN>`）；编号不存在返回 404，尚未产生结果的运行 `items` 为空。
 
 ### 质量分权重

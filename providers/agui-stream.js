@@ -7,7 +7,7 @@ const {
   createStreamRecorder,
   fetchWithContext,
 } = require('./_client');
-const { runJudge, findStrategy } = require('./judge');
+const { runJudge, findStrategy, readCaseTags, resolveCustomerStrategy } = require('./judge');
 
 function parseBlock(block) {
   let event = 'message';
@@ -219,13 +219,21 @@ module.exports = class AguiStreamProvider {
       return { ...call, args };
     });
 
-    // LLM judge：按用例里的 expected_script + 产品策略配置，对实际话术打分
-    // AG-UI 以工具结果里的 context.strategy 作为 judge 触发条件，行为保持不变
+    // LLM judge：按用例里的 expected_script + 产品策略 + 按用例标签匹配的客户策略打分
+    // 保留原有触发条件（工具结果里的 context.strategy），用例标签命中策略配置时也触发
     const expected = (context && context.vars && context.vars.expected_script) || '';
     const strategy = findStrategy(toolResults);
+    const caseTags = readCaseTags(context);
+    const customerStrategy = resolveCustomerStrategy(caseTags);
     let judge = null;
-    if (strategy !== null && expected) {
-      judge = await runJudge({ expected, actual: script, strategy, fallbackBaseUrl: cfg.baseUrl });
+    if (expected && (strategy !== null || customerStrategy !== null)) {
+      judge = await runJudge({
+        expected,
+        actual: script,
+        strategy: strategy ?? {},
+        caseTags,
+        fallbackBaseUrl: cfg.baseUrl,
+      });
     }
 
     const stream = recorder.result();

@@ -54,7 +54,19 @@ describe('运行评审材料接口 GET /api/runs/review', () => {
                   },
                   response: {
                     output: '【话术正文】实际话术一【话术正文结束】',
-                    metadata: { judge: { score: 90, passed: true, reason: '基本一致' } },
+                    metadata: {
+                      judge: {
+                        score: 90,
+                        passed: true,
+                        reason: '基本一致',
+                        dimensions: {
+                          opening: 88,
+                          pressure_point: 92,
+                          repayment_guidance: 90,
+                          objection_handling: 90,
+                        },
+                      },
+                    },
                   },
                 },
                 {
@@ -122,12 +134,19 @@ describe('运行评审材料接口 GET /api/runs/review', () => {
                 expectedScript: '预期话术一',
                 actualScript: '实际话术一',
                 judgeScore: 90,
+                judgeDimensions: {
+                  opening: 88,
+                  pressure_point: 92,
+                  repayment_guidance: 90,
+                  objection_handling: 90,
+                },
               },
               {
                 caseId: 'col-2',
                 expectedScript: '预期话术二',
                 actualScript: '实际话术二',
                 judgeScore: 42,
+                judgeDimensions: null,
               },
             ],
           },
@@ -154,6 +173,7 @@ describe('运行评审材料接口 GET /api/runs/review', () => {
         expectedScript: null,
         actualScript: '实际话术三',
         judgeScore: null,
+        judgeDimensions: null,
       },
     ]);
   });

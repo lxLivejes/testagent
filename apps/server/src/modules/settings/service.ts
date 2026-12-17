@@ -7,6 +7,7 @@ import {
   QualityWeightsSettingsSchema,
   ScriptFieldsSettingsSchema,
   ScriptRulesSettingsSchema,
+  ScriptStrategiesSettingsSchema,
   type JudgePromptSettings,
   type JudgePromptSettingsInput,
   type P8DealConfig,
@@ -18,6 +19,9 @@ import {
   type ScriptFieldsInput,
   type ScriptFieldsSettings,
   type ScriptQuerySettings,
+  type ScriptStrategiesInput,
+  type ScriptStrategiesSettings,
+  type ScriptStrategy,
   type ScriptQuerySettingsInput,
   type ScriptRulesInput,
   type ScriptRulesSettings,
@@ -30,6 +34,7 @@ import { parseScriptQuery } from '../script-query/parser.js';
  * - p8.scriptQuery：P8 话术轮询 SQL；
  * - p8.scriptRules：全局话术词库（必须包含 / 禁止出现），仅作用例编辑时引用；
  * - script.fields：对话 API 话术字段配置，运行开始时注入 provider 用于从 JSON 拼接话术；
+ * - script.strategies：客户标签策略配置，运行开始时注入 provider，按用例标签匹配策略指标供 judge 四维评分；
  * - p8.deal：P8 交易配置（全局单条），运行 P8 时自动关联；
  * - eval.weights：质量分维度权重，运行完成时快照进 runs.analysis。
  */
@@ -275,6 +280,75 @@ export async function resetScriptFieldsSettings(
 /** 运行开始时取话术字段配置；未配置返回空数组，provider 沿用原有提取口径 */
 export async function getScriptFields(db: Kysely<Database>): Promise<ScriptField[]> {
   return (await getScriptFieldsSettings(db)).fields;
+}
+
+/* ── 客户标签策略配置 ─────────────────────────────────────── */
+
+export const SCRIPT_STRATEGIES_KEY = 'script.strategies';
+
+function normalizeStrategies(input: ScriptStrategiesInput): ScriptStrategy[] {
+  const parsed = ScriptStrategiesSettingsSchema.parse(input);
+  return parsed.strategies.map((strategy) => ({
+    customerTag: strategy.customerTag.trim(),
+    indicators: strategy.indicators.map((indicator) => ({
+      name: indicator.name.trim(),
+      value: indicator.value.trim(),
+    })),
+  }));
+}
+
+function savedStrategies(value: unknown): ScriptStrategy[] {
+  // 手工改坏或历史结构一律当未配置，避免运行期拿到半截策略
+  const parsed = ScriptStrategiesSettingsSchema.safeParse(value);
+  return parsed.success ? parsed.data.strategies : [];
+}
+
+export async function getScriptStrategiesSettings(
+  db: Kysely<Database>,
+): Promise<ScriptStrategiesSettings> {
+  const row = await db
+    .selectFrom('app_settings')
+    .selectAll()
+    .where('key', '=', SCRIPT_STRATEGIES_KEY)
+    .executeTakeFirst();
+  const strategies = savedStrategies(row?.value);
+  return {
+    strategies,
+    configured: strategies.length > 0,
+    updatedAt: row ? row.updated_at.toISOString() : null,
+  };
+}
+
+export async function saveScriptStrategiesSettings(
+  db: Kysely<Database>,
+  input: ScriptStrategiesInput,
+): Promise<ScriptStrategiesSettings> {
+  const strategies = normalizeStrategies(input);
+  // 空列表等同于未配置，删行避免留下空对象
+  if (!strategies.length) {
+    await db.deleteFrom('app_settings').where('key', '=', SCRIPT_STRATEGIES_KEY).execute();
+    return getScriptStrategiesSettings(db);
+  }
+  const value = { strategies };
+  const now = new Date();
+  await db
+    .insertInto('app_settings')
+    .values({ key: SCRIPT_STRATEGIES_KEY, value, updated_at: now })
+    .onConflict((oc) => oc.column('key').doUpdateSet({ value, updated_at: now }))
+    .execute();
+  return getScriptStrategiesSettings(db);
+}
+
+export async function resetScriptStrategiesSettings(
+  db: Kysely<Database>,
+): Promise<ScriptStrategiesSettings> {
+  await db.deleteFrom('app_settings').where('key', '=', SCRIPT_STRATEGIES_KEY).execute();
+  return getScriptStrategiesSettings(db);
+}
+
+/** 运行开始时取策略配置；未配置返回空数组，judge 仅按四维打分不带策略指标 */
+export async function getScriptStrategies(db: Kysely<Database>): Promise<ScriptStrategy[]> {
+  return (await getScriptStrategiesSettings(db)).strategies;
 }
 
 /* ── P8 交易配置（全局单条） ─────────────────────────────── */

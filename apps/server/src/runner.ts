@@ -19,7 +19,12 @@ import {
   type ResultSummary,
 } from './modules/runs/result.js';
 import { buildRunCaseSnapshot, type RunRow } from './modules/runs/service.js';
-import { getJudgePrompt, getQualityWeights, getScriptFields } from './modules/settings/service.js';
+import {
+  getJudgePrompt,
+  getQualityWeights,
+  getScriptFields,
+  getScriptStrategies,
+} from './modules/settings/service.js';
 
 type OutcomeRecord = { code: number | null; signal: string | null; error: Error | null };
 
@@ -198,6 +203,8 @@ class Runner {
     const judgePrompt = await getJudgePrompt(db);
     // 话术字段配置同样在运行开始时读取并注入，改配置只影响之后启动的运行
     const scriptFields = await getScriptFields(db);
+    // 客户标签策略配置与话术字段同口径：运行开始时快照，按用例标签在 provider 内匹配
+    const scriptStrategies = await getScriptStrategies(db);
     // 权重在运行开始时读取并随 analysis 快照落库，改配置不影响历史运行
     const qualityWeights = await getQualityWeights(db);
 
@@ -261,6 +268,7 @@ class Runner {
           EVAL_AGENT_CONFIG: JSON.stringify(agentConfig),
           EVAL_JUDGE_PROMPT: judgePrompt,
           EVAL_SCRIPT_FIELDS: JSON.stringify(scriptFields),
+          EVAL_SCRIPT_STRATEGIES: JSON.stringify(scriptStrategies),
         },
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],

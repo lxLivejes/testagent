@@ -367,3 +367,137 @@ describe('配置接口：对话 API 话术字段配置', () => {
     await app.close();
   });
 });
+
+describe('配置接口：客户标签策略配置', () => {
+  it('默认空配置；保存时去空格、支持自定义指标增删改，清空后恢复未配置', async () => {
+    const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+
+    const empty = await app.inject({ method: 'GET', url: '/api/settings/script-strategies' });
+    expect(empty.json().data).toEqual({ strategies: [], configured: false, updatedAt: null });
+
+    const saved = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [
+          {
+            customerTag: ' 套贷骗贷 ',
+            indicators: [
+              { name: ' 催收类型 ', value: ' 电话（适用）、上门（适用）、诉讼（主要） ' },
+              { name: '施压强度', value: '强硬施压' },
+              { name: '自定义指标', value: '自定义内容' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(saved.statusCode).toBe(200);
+    expect(saved.json().data).toMatchObject({
+      strategies: [
+        {
+          customerTag: '套贷骗贷',
+          indicators: [
+            { name: '催收类型', value: '电话（适用）、上门（适用）、诉讼（主要）' },
+            { name: '施压强度', value: '强硬施压' },
+            { name: '自定义指标', value: '自定义内容' },
+          ],
+        },
+      ],
+      configured: true,
+    });
+
+    const read = await app.inject({ method: 'GET', url: '/api/settings/script-strategies' });
+    expect(read.json().data.strategies).toHaveLength(1);
+
+    // 空列表等同于未配置：删除记录，前端回到未配置状态
+    const cleared = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: { strategies: [] },
+    });
+    expect(cleared.json().data).toEqual({ strategies: [], configured: false, updatedAt: null });
+    expect(store.settings).toEqual([]);
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [
+          { customerTag: '完全失联', indicators: [{ name: '施压强度', value: '强硬施压' }] },
+        ],
+      },
+    });
+    const reset = await app.inject({ method: 'DELETE', url: '/api/settings/script-strategies' });
+    expect(reset.json().data).toEqual({ strategies: [], configured: false, updatedAt: null });
+
+    await app.close();
+  });
+
+  it('空客户标签、空指标、重复标签与重复指标名称返回 VALIDATION_ERROR', async () => {
+    const store: RunFakeStore = { runs: [], agents: [], cases: [], runConfigIds: [], writes: [] };
+    const app = await buildApp({ db: makeFakeRunDb(store), logger: false });
+
+    const blankTag = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [{ customerTag: '   ', indicators: [{ name: '施压强度', value: '强硬施压' }] }],
+      },
+    });
+    expect(blankTag.statusCode).toBe(400);
+    expect(blankTag.json().error).toBe('VALIDATION_ERROR');
+    expect(blankTag.json().message).toContain('客户标签');
+
+    const noIndicators = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: { strategies: [{ customerTag: '套贷骗贷', indicators: [] }] },
+    });
+    expect(noIndicators.statusCode).toBe(400);
+    expect(noIndicators.json().message).toContain('至少配置一个指标');
+
+    const blankValue = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [{ customerTag: '套贷骗贷', indicators: [{ name: '施压强度', value: ' ' }] }],
+      },
+    });
+    expect(blankValue.statusCode).toBe(400);
+    expect(blankValue.json().message).toContain('指标内容');
+
+    const duplicateTag = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [
+          { customerTag: '套贷骗贷', indicators: [{ name: '施压强度', value: '强硬施压' }] },
+          { customerTag: '套贷骗贷', indicators: [{ name: '施压强度', value: '强硬施压' }] },
+        ],
+      },
+    });
+    expect(duplicateTag.statusCode).toBe(400);
+    expect(duplicateTag.json().message).toContain('客户标签重复');
+
+    const duplicateName = await app.inject({
+      method: 'PUT',
+      url: '/api/settings/script-strategies',
+      payload: {
+        strategies: [
+          {
+            customerTag: '套贷骗贷',
+            indicators: [
+              { name: '施压强度', value: '强硬施压' },
+              { name: '施压强度', value: '柔性施压' },
+            ],
+          },
+        ],
+      },
+    });
+    expect(duplicateName.statusCode).toBe(400);
+    expect(duplicateName.json().message).toContain('指标名称重复');
+
+    await app.close();
+  });
+});

@@ -29,6 +29,8 @@ import type {
   ScriptQuerySettingsInput,
   ScriptRulesInput,
   ScriptRulesSettings,
+  ScriptStrategiesInput,
+  ScriptStrategiesSettings,
   SetRunMarkInput,
   SetRunVerdictInput,
   TrendCasesResponse,
@@ -182,6 +184,16 @@ export const api = {
     }),
   resetScriptFieldsSettings: () =>
     request<ScriptFieldsSettings>('/api/settings/script-fields', { method: 'DELETE' }),
+
+  scriptStrategiesSettings: () =>
+    request<ScriptStrategiesSettings>('/api/settings/script-strategies'),
+  saveScriptStrategiesSettings: (input: ScriptStrategiesInput) =>
+    request<ScriptStrategiesSettings>('/api/settings/script-strategies', {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+  resetScriptStrategiesSettings: () =>
+    request<ScriptStrategiesSettings>('/api/settings/script-strategies', { method: 'DELETE' }),
 
   p8DealSettings: () => request<P8DealSettings>('/api/settings/p8-deal'),
   saveP8DealSettings: (input: P8DealConfigInput) =>

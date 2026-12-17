@@ -23,6 +23,7 @@ import {
 import type {
   BaselineDiff,
   BaselineDiffStatus,
+  JudgeDimensions,
   P8CaseStatus,
   P8RunResultView,
   Run,
@@ -31,7 +32,7 @@ import type {
   RunCaseVerdict,
   RunMark,
 } from '@testagent/shared';
-import { formatRunNumber } from '@testagent/shared';
+import { formatRunNumber, JUDGE_DIMENSIONS } from '@testagent/shared';
 import { api } from '../api';
 import ModalFooter from '../components/ModalFooter';
 import PaginationBar from '../components/PaginationBar';
@@ -121,6 +122,28 @@ const METRIC_LABELS: Record<string, string> = {
 
 function metricLabel(name: string): string {
   return METRIC_LABELS[name] ? `${name} · ${METRIC_LABELS[name]}` : name;
+}
+
+/** LLM judge 四维话术评分展示；旧运行或未返回四维分时不渲染 */
+function JudgeDimensionsNote({ dimensions }: { dimensions?: JudgeDimensions | null }) {
+  if (!dimensions) return null;
+  const items = JUDGE_DIMENSIONS.flatMap(({ key, label }) => {
+    const value = dimensions[key];
+    return typeof value === 'number' && Number.isFinite(value) ? [{ key, label, value }] : [];
+  });
+  if (!items.length) return null;
+  return (
+    <div style={{ marginTop: 4 }}>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+        话术四维：
+      </Typography.Text>
+      {items.map((item) => (
+        <Tag key={item.key} style={{ marginInlineEnd: 4 }}>
+          {item.label} {item.value}
+        </Tag>
+      ))}
+    </div>
+  );
 }
 
 /** 工具调用说明：展示实际调用到的工具，未调用时明确说明 */
@@ -1014,6 +1037,7 @@ export default function RunsPage() {
     expectedTools?: string[];
     expectedFacts?: string[];
     missingFacts?: string[];
+    judgeDimensions?: JudgeDimensions | null;
   }
 
   const metricColumns: TableProps<MetricDetail>['columns'] = [
@@ -1030,6 +1054,9 @@ export default function RunsPage() {
             : record.metric === 'facts'
               ? renderFactsMetricReason(record)
               : renderReasonText(value)}
+          {record.metric === 'reference' ? (
+            <JudgeDimensionsNote dimensions={record.judgeDimensions} />
+          ) : null}
         </div>
       ),
     },
@@ -1044,6 +1071,7 @@ export default function RunsPage() {
       expectedTools?: string[];
       expectedFacts?: string[];
       missingFacts?: string[];
+      judgeDimensions?: JudgeDimensions | null;
     },
   ): MetricDetail[] =>
     Object.entries(metrics).map(([metric, score]) => ({
@@ -1057,6 +1085,7 @@ export default function RunsPage() {
       ...(metric === 'facts'
         ? { expectedFacts: detail.expectedFacts, missingFacts: detail.missingFacts }
         : {}),
+      ...(metric === 'reference' ? { judgeDimensions: detail.judgeDimensions } : {}),
     }));
 
   const typeOptions = (meta.data?.types ?? [{ id: 'demo', label: 'Demo 评测', kind: 'demo' }]).map(
@@ -1465,6 +1494,10 @@ export default function RunsPage() {
                         row.kind === 'attempt'
                           ? row.attempt.missingFacts
                           : row.caseItem.missingFacts;
+                      const judgeDimensions =
+                        row.kind === 'attempt'
+                          ? row.attempt.judgeDimensions
+                          : row.caseItem.judgeDimensions;
                       return (
                         <Table<MetricDetail>
                           size="small"
@@ -1475,6 +1508,7 @@ export default function RunsPage() {
                             expectedTools,
                             expectedFacts,
                             missingFacts,
+                            judgeDimensions,
                           })}
                           pagination={false}
                         />
@@ -1724,6 +1758,7 @@ export default function RunsPage() {
                                 },
                               ]}
                             />
+                            <JudgeDimensionsNote dimensions={attempt.judgeDimensions} />
                           </Card>
                         </div>
                         <div

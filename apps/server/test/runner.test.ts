@@ -271,6 +271,31 @@ describe('Promptfoo Runner', () => {
     expect(logged()).toBe(true);
   });
 
+  it('运行开始时把已保存的客户标签策略配置注入子进程', async () => {
+    const strategies = [
+      {
+        customerTag: '套贷骗贷',
+        indicators: [{ name: '施压强度', value: '强硬施压' }],
+      },
+    ];
+    const { db, store } = makeStore();
+    store.settings = [{ key: 'script.strategies', value: { strategies }, updated_at: new Date() }];
+    runner.start(db, undefined);
+    store.runs.push(makeRunRow('run-script-strategies'));
+    runner.submit('run-script-strategies');
+    expect(await waitForStatus(db, 'run-script-strategies')).toBe('succeeded');
+
+    const marker = `script strategies bytes=${Buffer.byteLength(JSON.stringify(strategies), 'utf8')}`;
+    const logged = () =>
+      store.writes.some(
+        (write) =>
+          /run_logs/.test(write.sql) &&
+          write.parameters.some((param) => String(param).includes(marker)),
+      );
+    await waitFor(logged);
+    expect(logged()).toBe(true);
+  });
+
   it('运行完成时把已保存的权重快照进 analysis，历史运行不随配置变化', async () => {
     const { db, store } = makeStore();
     store.settings = [
@@ -630,6 +655,8 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('meta.judge');
     // 预期话术必须进 vars：provider 的 LLM judge 与结果页「话术对比」都依赖它
     expect(built.text).toContain('expected_script: "请先确认身份，再提供还款方案。"');
+    // 用例标签以 JSON 字符串进 vars，供 provider 匹配客户标签策略
+    expect(built.text).toContain('case_tags:');
     expect(built.text).toContain('metric: tool');
     expect(built.text).toContain('metric: facts');
     expect(built.text).toContain('metric: boundary');

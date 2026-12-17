@@ -6,6 +6,7 @@ import {
   ScriptFieldsSettingsSchema,
   ScriptQuerySettingsSchema,
   ScriptRulesSettingsSchema,
+  ScriptStrategiesSettingsSchema,
 } from '@testagent/shared';
 import { ok } from '../../http.js';
 import {
@@ -15,18 +16,21 @@ import {
   getScriptFieldsSettings,
   getScriptQuerySettings,
   getScriptRulesSettings,
+  getScriptStrategiesSettings,
   resetJudgePromptSettings,
   resetP8DealSettings,
   resetQualityWeightsSettings,
   resetScriptFieldsSettings,
   resetScriptQuerySettings,
   resetScriptRulesSettings,
+  resetScriptStrategiesSettings,
   saveJudgePromptSettings,
   saveP8DealSettings,
   saveQualityWeightsSettings,
   saveScriptFieldsSettings,
   saveScriptQuerySettings,
   saveScriptRulesSettings,
+  saveScriptStrategiesSettings,
 } from './service.js';
 
 export function registerSettingsRoutes(app: FastifyInstance): void {
@@ -69,6 +73,20 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
 
   app.delete('/api/settings/script-fields', async () =>
     ok(await resetScriptFieldsSettings(app.db)),
+  );
+
+  // 客户标签策略配置：运行开始时注入 provider，按用例标签匹配策略指标供 judge 四维评分
+  app.get('/api/settings/script-strategies', async () =>
+    ok(await getScriptStrategiesSettings(app.db)),
+  );
+
+  app.put('/api/settings/script-strategies', async (request) => {
+    const input = ScriptStrategiesSettingsSchema.parse(request.body);
+    return ok(await saveScriptStrategiesSettings(app.db, input));
+  });
+
+  app.delete('/api/settings/script-strategies', async () =>
+    ok(await resetScriptStrategiesSettings(app.db)),
   );
 
   // P8 交易配置：全局单条，P8 运行时自动读取；保存时校验报文 / 模板 / 变量结构

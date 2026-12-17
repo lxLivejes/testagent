@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import {
   DEFAULT_QUALITY_WEIGHTS,
+  JUDGE_DIMENSION_KEYS,
   type BaselineDiff,
   type BaselineDiffStatus,
+  type JudgeDimension,
+  type JudgeDimensions,
   type RunComparison,
   type RunReviewItem,
 } from '@testagent/shared';
@@ -149,9 +152,46 @@ function actualScriptOf(row: Json): string {
   return output || text(metadata.script).trim();
 }
 
+/** 从 metadata.judge.dimensions 提取四维分（0–100）；缺维度或旧格式返回 null */
+function judgeDimensionsOf(judge: Json): JudgeDimensions | null {
+  const raw = isObject(judge.dimensions) ? judge.dimensions : null;
+  if (!raw) return null;
+  const dimensions: JudgeDimensions = {};
+  for (const key of JUDGE_DIMENSION_KEYS) {
+    const value = Number(raw[key]);
+    if (Number.isFinite(value)) {
+      dimensions[key as JudgeDimension] = Math.max(0, Math.min(100, Math.round(value)));
+    }
+  }
+  return Object.keys(dimensions).length ? dimensions : null;
+}
+
+/** 用例级四维分：按各次执行平均，保留出现过的维度 */
+function averageJudgeDimensions(items: Array<JudgeDimensions | null>): JudgeDimensions | null {
+  const sums = new Map<JudgeDimension, { sum: number; count: number }>();
+  for (const dimensions of items) {
+    if (!dimensions) continue;
+    for (const key of JUDGE_DIMENSION_KEYS) {
+      const value = dimensions[key];
+      if (typeof value !== 'number' || !Number.isFinite(value)) continue;
+      const entry = sums.get(key) ?? { sum: 0, count: 0 };
+      entry.sum += value;
+      entry.count += 1;
+      sums.set(key, entry);
+    }
+  }
+  if (!sums.size) return null;
+  const result: JudgeDimensions = {};
+  for (const key of JUDGE_DIMENSION_KEYS) {
+    const entry = sums.get(key);
+    if (entry) result[key] = Math.round(entry.sum / entry.count);
+  }
+  return result;
+}
+
 /**
- * 评审接口材料：逐行提取用例编号、预期/实际话术与 judge 分数。
- * 只读结果 JSON，不参与评分；缺 expected_script 或 judge 分数的行按 null 返回。
+ * 评审接口材料：逐行提取用例编号、预期/实际话术、judge 分数与四维分。
+ * 只读结果 JSON，不参与评分；缺 expected_script、judge 分数或四维分时按 null 返回。
  */
 export function extractJudgeReviewItems(result: unknown): RunReviewItem[] {
   const items: RunReviewItem[] = [];
@@ -167,6 +207,7 @@ export function extractJudgeReviewItems(result: unknown): RunReviewItem[] {
       expectedScript: expected || null,
       actualScript: actualScriptOf(row),
       judgeScore: Number.isFinite(score) ? score : null,
+      judgeDimensions: judgeDimensionsOf(judge),
     });
   }
   return items;
@@ -259,6 +300,7 @@ interface AttemptItem {
   metricReasons: Record<string, string[]>;
   reasons: string[];
   score: number | null;
+  judgeDimensions: JudgeDimensions | null;
   toolCalls: string[];
   expectedTools: string[];
   expectedFacts: string[];
@@ -301,6 +343,8 @@ export interface AnalysisAttempt {
   metrics: Record<string, number | null>;
   metricReasons: Record<string, string[]>;
   reasons: string[];
+  /** LLM judge 四维话术评分（0–100）；无评分时为 null */
+  judgeDimensions: JudgeDimensions | null;
   /** 本次执行实际调用到的工具名（去重保序） */
   toolCalls: string[];
   /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
@@ -335,6 +379,8 @@ export interface AnalysisCase {
   minScore: number | null;
   metrics: Record<string, number | null>;
   metricReasons: Record<string, string[]>;
+  /** LLM judge 四维话术评分（按本次执行平均，0–100）；无评分时为 null */
+  judgeDimensions: JudgeDimensions | null;
   /** 各次执行实际调用到的工具名并集（去重保序） */
   toolCalls: string[];
   /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
@@ -464,6 +510,7 @@ export function analyzePromptfooResult(
       metricReasons: {},
       reasons: [],
       score: null,
+      judgeDimensions: null,
       toolCalls,
       expectedTools: [],
       expectedFacts: [],
@@ -494,6 +541,7 @@ export function analyzePromptfooResult(
     const response = isObject(row.response) ? row.response : {};
     const metadata = isObject(response.metadata) ? response.metadata : {};
     const judge = isObject(metadata.judge) ? metadata.judge : {};
+    attempt.judgeDimensions = judgeDimensionsOf(judge);
     const judgeError = judge.error ? text(judge.error) : '';
     // judge 缺失或分数无效（旧 SSE 运行、外部 judge 返回形状不对）与 judge 失败同口径：
     // reference 维度不参与聚合，避免按 0 分计入 25% 权重把总分系统性拉低。
@@ -582,6 +630,7 @@ export function analyzePromptfooResult(
       metrics: finalizeMetrics(attempt.metrics),
       metricReasons: attempt.metricReasons,
       reasons: attempt.reasons.slice(0, 3),
+      judgeDimensions: attempt.judgeDimensions,
       toolCalls: attempt.toolCalls,
       expectedTools: attempt.expectedTools,
       expectedFacts: attempt.expectedFacts,
@@ -602,6 +651,9 @@ export function analyzePromptfooResult(
     minScore: item.scores.length ? Math.min(...item.scores) : null,
     metrics: finalizeMetrics(item.metrics),
     metricReasons: item.metricReasons,
+    judgeDimensions: averageJudgeDimensions(
+      item.attempts.map((attempt) => attempt.judgeDimensions),
+    ),
     toolCalls: item.toolCalls,
     expectedTools: item.expectedTools,
     expectedFacts: item.expectedFacts,

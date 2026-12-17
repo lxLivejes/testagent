@@ -279,7 +279,14 @@ function FlowChart() {
               </Text>
               <Tag>reference</Tag>
             </div>
-            <Line>填写预期话术后，judge 输出 0–100 分与理由；≥60 视为合格。</Line>
+            <Line>
+              填写预期话术后，judge 按开场白 / 核心施压点 / 还款引导 / 异议应对四维打分（0–100），
+              综合分为四维平均分，≥60 视为合格。
+            </Line>
+            <Line>
+              按用例标签匹配「话术配置 →
+              策略配置」中的客户策略指标，作为四维评分依据；可增删改指标名称与内容。
+            </Line>
             <Line>提示词可在「配置管理 → 提示词配置」修改。</Line>
             <Note>judge 失败 → 该维度跳过，不按 0 分计。</Note>
           </div>
@@ -347,7 +354,7 @@ const WEIGHT_ROWS: WeightRow[] = [
     dimension: '参考话术',
     metric: 'reference',
     weight: 25,
-    rule: 'LLM judge 与预期话术的一致性，0–100 分',
+    rule: 'LLM judge 按开场白 / 核心施压点 / 还款引导 / 异议应对四维打分取平均（0–100）',
   },
 ];
 

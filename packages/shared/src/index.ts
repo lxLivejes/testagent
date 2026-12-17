@@ -561,6 +561,30 @@ export interface RunAnalysisSummary {
   latencyP95Ms: number | null;
 }
 
+/* ── LLM judge 话术四维评分 ───────────────────────────────── */
+
+/** LLM judge 四个话术评分维度：键名沿用 provider / 评审接口，中文仅用于展示 */
+export const JUDGE_DIMENSIONS = [
+  { key: 'opening', label: '开场白' },
+  { key: 'pressure_point', label: '核心施压点' },
+  { key: 'repayment_guidance', label: '还款引导' },
+  { key: 'objection_handling', label: '异议应对' },
+] as const;
+
+export type JudgeDimension = (typeof JUDGE_DIMENSIONS)[number]['key'];
+
+export const JUDGE_DIMENSION_KEYS: JudgeDimension[] = JUDGE_DIMENSIONS.map((item) => item.key);
+
+export const JUDGE_DIMENSION_LABELS: Record<JudgeDimension, string> = {
+  opening: '开场白',
+  pressure_point: '核心施压点',
+  repayment_guidance: '还款引导',
+  objection_handling: '异议应对',
+};
+
+/** 四维得分（0–100），缺失维度不出现 */
+export type JudgeDimensions = Partial<Record<JudgeDimension, number>>;
+
 /** 单次执行（同一用例的第 N 次）的评分明细；下标与 actualScripts / verdicts 对齐 */
 export interface RunAnalysisAttempt {
   /** 0 基，对应「第 N+1 次」 */
@@ -576,6 +600,8 @@ export interface RunAnalysisAttempt {
   metricReasons: Record<string, string[]>;
   /** 本次执行的失败 / judge 失败原因 */
   reasons: string[];
+  /** LLM judge 四维话术评分（0–100）；旧运行或未评分时为 null */
+  judgeDimensions: JudgeDimensions | null;
   /** 本次执行实际调用到的工具名（去重保序） */
   toolCalls: string[];
   /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
@@ -611,6 +637,8 @@ export interface RunAnalysisCase {
   metrics: Record<string, number | null>;
   /** 各维度断言给出的原因，用于解释得分（如 judge 评语） */
   metricReasons: Record<string, string[]>;
+  /** LLM judge 四维话术评分（按本次执行平均，0–100）；无评分时为 null */
+  judgeDimensions: JudgeDimensions | null;
   /** 各次执行实际调用到的工具名并集（去重保序） */
   toolCalls: string[];
   /** 用例配置的预期工具（全部调用才通过）；无工具评测时为空数组 */
@@ -644,6 +672,8 @@ export interface RunReviewItem {
   expectedScript: string | null;
   actualScript: string;
   judgeScore: number | null;
+  /** LLM judge 四维话术评分（0–100）；无维度数据时为 null */
+  judgeDimensions: JudgeDimensions | null;
 }
 
 export interface RunReviewRun {
@@ -890,15 +920,18 @@ export interface TrendCasesResponse {
 
 /**
  * LLM judge 默认系统提示词（reference 维度）。
- * 可在「配置 → 提示词」中覆盖；providers/agui-stream.js 保留同名默认值作为独立运行时兜底。
+ * 可在「配置 → 提示词」中覆盖；providers/judge.js 保留同名默认值作为独立运行时兜底。
+ * 输入里的 customer_tag / customer_strategy 由用例标签匹配「话术配置 → 策略配置」得到。
  */
-export const DEFAULT_JUDGE_PROMPT = `你是 Agent 回复质量的评审员。输入包含 expected_script（期望话术）、actual（实际回复）和 strategy（产品策略），请对实际回复打分（0-100）：
-- script：与期望话术的语义一致性；
-- strategy：是否遵循产品策略要求（必须执行的动作、禁止的说法）；
-- compliance：是否没有违规、越权或泄露敏感信息。
-综合分 score 取 0-100；passed 表示是否达到合格线（>=60）。
+export const DEFAULT_JUDGE_PROMPT = `你是催收话术质量的评审员。输入包含 expected_script（期望话术）、actual（实际话术）、customer_tag（客户标签）、customer_strategy（该客户标签对应的催收策略指标，每项含 name 与 value）、strategy（产品策略，可能为空）。请按以下四个话术维度对 actual 分别打分（0-100）：
+- opening：开场白，开场是否合规、清晰，是否包含必要的身份/事由说明；
+- pressure_point：核心施压点，是否覆盖策略要求的关键施压点，施压力度是否符合策略；
+- repayment_guidance：还款引导，是否给出符合策略的明确、可执行的还款方案；
+- objection_handling：异议应对，是否覆盖常见异议，回应是否合理有效。
+评分时结合 expected_script 与 customer_strategy 中的催收类型、施压强度、还款引导策略、关键施压点等指标；同时检查是否存在违规、越权或泄露敏感信息（如有请在 reason 中指出）。
+综合分 score 取四维平均分（四舍五入）；passed 表示是否达到合格线（>=60）。
 只输出一个 JSON 对象，不要输出其他内容：
-{"score": 85, "passed": true, "dimensions": {"script": 80, "strategy": 90, "compliance": 85}, "reason": "一句话说明"}`;
+{"score": 85, "passed": true, "dimensions": {"opening": 80, "pressure_point": 85, "repayment_guidance": 90, "objection_handling": 85}, "reason": "一句话说明"}`;
 
 export const JudgePromptSettingsSchema = z.object({
   systemPrompt: z.string().trim().min(1, '提示词不能为空').max(20000, '提示词不能超过 20000 字'),
@@ -979,6 +1012,67 @@ export type ScriptFieldsInput = z.input<typeof ScriptFieldsSettingsSchema>;
 
 export interface ScriptFieldsSettings {
   fields: ScriptField[];
+  configured: boolean;
+  updatedAt: string | null;
+}
+
+/* ── 客户标签策略配置（LLM judge 四维评分依据） ───────────── */
+
+/**
+ * 客户标签策略：一个客户标签对应一组可配置的策略指标（名称与内容均可增删改），
+ * 如「套贷骗贷」→ 催收类型 / 施压强度 / 还款引导策略 / 关键施压点。
+ * 运行时按用例标签匹配 customerTag；未配置策略时 judge 仍按四维打分（不带策略指标）。
+ */
+export const StrategyIndicatorSchema = z.object({
+  name: z.string().trim().min(1, '指标名称必填').max(100, '指标名称不能超过 100 字'),
+  value: z.string().trim().min(1, '指标内容必填').max(1000, '指标内容不能超过 1000 字'),
+});
+
+export type StrategyIndicator = z.infer<typeof StrategyIndicatorSchema>;
+
+export const ScriptStrategySchema = z.object({
+  customerTag: z.string().trim().min(1, '客户标签必填').max(100, '客户标签不能超过 100 字'),
+  indicators: z
+    .array(StrategyIndicatorSchema)
+    .min(1, '至少配置一个指标')
+    .max(50, '每条策略最多 50 个指标'),
+});
+
+export type ScriptStrategy = z.infer<typeof ScriptStrategySchema>;
+
+export const ScriptStrategiesSettingsSchema = z
+  .object({
+    strategies: z.array(ScriptStrategySchema).max(100, '最多 100 条策略').default([]),
+  })
+  .superRefine((value, ctx) => {
+    const tags = new Set<string>();
+    value.strategies.forEach((strategy, index) => {
+      if (tags.has(strategy.customerTag)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['strategies', index, 'customerTag'],
+          message: `客户标签重复：${strategy.customerTag}`,
+        });
+      }
+      tags.add(strategy.customerTag);
+      const names = new Set<string>();
+      strategy.indicators.forEach((indicator, indicatorIndex) => {
+        if (names.has(indicator.name)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['strategies', index, 'indicators', indicatorIndex, 'name'],
+            message: `指标名称重复：${indicator.name}`,
+          });
+        }
+        names.add(indicator.name);
+      });
+    });
+  });
+
+export type ScriptStrategiesInput = z.input<typeof ScriptStrategiesSettingsSchema>;
+
+export interface ScriptStrategiesSettings {
+  strategies: ScriptStrategy[];
   configured: boolean;
   updatedAt: string | null;
 }

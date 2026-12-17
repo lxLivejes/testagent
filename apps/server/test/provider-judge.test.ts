@@ -78,6 +78,7 @@ afterEach(() => {
     'COLLECTION_BASE_URL',
     'EVAL_AGENT_CONFIG',
     'EVAL_JUDGE_PROMPT',
+    'EVAL_SCRIPT_STRATEGIES',
   ]) {
     delete process.env[key];
   }
@@ -272,6 +273,181 @@ describe('chat-stream provider LLM judge', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(result.metadata.judge).toBeNull();
+  });
+
+  it('四维评分：综合分取四维平均，并按用例标签下发客户策略指标', async () => {
+    process.env.JUDGE_API_BASE_URL = 'https://judge.local/v1';
+    process.env.JUDGE_API_KEY = 'sk-test';
+    process.env.JUDGE_MODEL = 'judge-model';
+    process.env.EVAL_SCRIPT_STRATEGIES = JSON.stringify([
+      {
+        customerTag: '套贷骗贷',
+        indicators: [
+          { name: '催收类型', value: '电话（适用）、上门（适用）、诉讼（主要）' },
+          { name: '施压强度', value: '强硬施压' },
+          { name: '还款引导策略', value: '全额还款/法务处置' },
+          { name: '关键施压点', value: '征信+法律后果+诉讼' },
+        ],
+      },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(chatSseBody([{ type: 'answer', delta: '请尽快全额还款。' }]), {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    score: 10,
+                    passed: true,
+                    dimensions: {
+                      opening: 80,
+                      pressure_point: 60,
+                      repayment_guidance: 90,
+                      objection_handling: 70,
+                    },
+                    reason: '整体合格',
+                  }),
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: CHAT_CONFIG });
+    const result = await provider.callApi('问题', {
+      vars: {
+        expected_script: '请通过官方渠道还款。',
+        case_tags: JSON.stringify(['collection-agent', '套贷骗贷']),
+      },
+    });
+
+    // 四维齐全时忽略模型自报 score，固定取等权平均：(80+60+90+70)/4 = 75
+    expect(result.metadata.judge).toEqual({
+      score: 75,
+      passed: true,
+      dimensions: {
+        opening: 80,
+        pressure_point: 60,
+        repayment_guidance: 90,
+        objection_handling: 70,
+      },
+      reason: '整体合格',
+    });
+    const [, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(String(judgeInit.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const payload = JSON.parse(body.messages[1]?.content ?? '{}') as {
+      customer_tag: string;
+      customer_strategy: Array<{ name: string; value: string }>;
+      strategy: unknown;
+    };
+    expect(payload.customer_tag).toBe('套贷骗贷');
+    expect(payload.customer_strategy).toEqual([
+      { name: '催收类型', value: '电话（适用）、上门（适用）、诉讼（主要）' },
+      { name: '施压强度', value: '强硬施压' },
+      { name: '还款引导策略', value: '全额还款/法务处置' },
+      { name: '关键施压点', value: '征信+法律后果+诉讼' },
+    ]);
+    // SSE 未提供产品策略时仍传空对象，保持旧口径
+    expect(payload.strategy).toEqual({});
+  });
+
+  it('用例标签未命中策略配置时不下发客户策略字段', async () => {
+    process.env.JUDGE_API_BASE_URL = 'https://judge.local/v1';
+    process.env.JUDGE_API_KEY = 'sk-test';
+    process.env.JUDGE_MODEL = 'judge-model';
+    process.env.EVAL_SCRIPT_STRATEGIES = JSON.stringify([
+      { customerTag: '套贷骗贷', indicators: [{ name: '施压强度', value: '强硬施压' }] },
+    ]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(chatSseBody([{ type: 'answer', delta: '请尽快还款。' }]), {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"score": 66, "reason": "ok"}' } }] }),
+          { status: 200 },
+        ),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({ id: 'chat-test', config: CHAT_CONFIG });
+    await provider.callApi('问题', {
+      vars: {
+        expected_script: '请通过官方渠道还款。',
+        case_tags: JSON.stringify(['完全失联']),
+      },
+    });
+
+    const [, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(String(judgeInit.body)) as {
+      messages: Array<{ role: string; content: string }>;
+    };
+    const payload = JSON.parse(body.messages[1]?.content ?? '{}') as Record<string, unknown>;
+    expect(payload).not.toHaveProperty('customer_tag');
+    expect(payload).not.toHaveProperty('customer_strategy');
+  });
+});
+
+describe('agui provider 客户策略匹配', () => {
+  it('用例标签命中客户策略时即使工具结果没有策略也触发 judge', async () => {
+    process.env.JUDGE_BASE_URL = 'http://judge-service.local';
+    process.env.EVAL_SCRIPT_STRATEGIES = JSON.stringify([
+      {
+        customerTag: '套贷骗贷',
+        indicators: [{ name: '施压强度', value: '强硬施压' }],
+      },
+    ]);
+    const sse = [{ type: 'TEXT_MESSAGE_CONTENT', delta: '请尽快还款。' }, { type: 'RUN_FINISHED' }]
+      .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+      .join('');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ success: true, data: { score: 80, passed: true } }), {
+          status: 200,
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new AguiStreamProvider({ id: 'agui-test', config: AGENT_CONFIG });
+    const result = await provider.callApi('测试问题', {
+      vars: {
+        expected_script: '期望话术',
+        case_tags: JSON.stringify(['套贷骗贷']),
+      },
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, judgeInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    const body = JSON.parse(String(judgeInit.body)) as {
+      customer_tag: string;
+      customer_strategy: Array<{ name: string; value: string }>;
+      strategy: unknown;
+    };
+    expect(body.customer_tag).toBe('套贷骗贷');
+    expect(body.customer_strategy).toEqual([{ name: '施压强度', value: '强硬施压' }]);
+    expect(body.strategy).toEqual({});
+    expect(result.metadata.judge).toEqual({ score: 80, passed: true });
   });
 });
 

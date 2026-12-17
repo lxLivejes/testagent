@@ -340,8 +340,13 @@ function buildChatTest(c: CaseRecord, suite: string): RenderedTest {
       tags: listOf(record.tags),
       severity: String(record.severity ?? '') || undefined,
     },
-    // expected_script 既供 provider 的 LLM judge 当参考，也用于结果页「预期 vs 实际」对比
-    vars: { query, expected_script: String(record.expected_script ?? '') },
+    // expected_script 既供 provider 的 LLM judge 当参考，也用于结果页「预期 vs 实际」对比；
+    // case_tags 传 JSON 字符串而不是数组，避免 Promptfoo 把数组变量展开成多条用例
+    vars: {
+      query,
+      expected_script: String(record.expected_script ?? ''),
+      case_tags: JSON.stringify(listOf(record.tags)),
+    },
     asserts,
   };
 }

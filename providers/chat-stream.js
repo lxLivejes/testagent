@@ -8,11 +8,11 @@ const {
   createStreamRecorder,
   fetchWithContext,
 } = require('./_client');
-const { runJudge, findStrategy } = require('./judge');
+const { runJudge, findStrategy, readCaseTags } = require('./judge');
 
 /**
  * 用例带 expected_script 时调用共用 judge（与 AG-UI 同一套打分口径）。
- * SSE 接口通常不暴露产品策略，取不到时传空对象，script / compliance 维度仍可评分。
+ * SSE 接口通常不暴露产品策略，取不到时传空对象；客户策略按用例标签匹配。
  */
 async function judgeAnswer(context, toolResults, actual, baseUrl) {
   const expected = context && context.vars && context.vars.expected_script;
@@ -21,6 +21,7 @@ async function judgeAnswer(context, toolResults, actual, baseUrl) {
     expected,
     actual,
     strategy: findStrategy(toolResults) || {},
+    caseTags: readCaseTags(context),
     fallbackBaseUrl: baseUrl,
   });
 }

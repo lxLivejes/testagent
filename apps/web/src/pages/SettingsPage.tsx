@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
   Button,
+  Card,
   Form,
   Input,
   InputNumber,
@@ -17,6 +18,8 @@ import type {
   ScriptFieldsInput,
   ScriptFieldsSettings,
   ScriptQuerySettingsInput,
+  ScriptStrategiesInput,
+  ScriptStrategiesSettings,
 } from '@testagent/shared';
 import { api } from '../api';
 import AgentConfigPanel from '../components/AgentConfigPanel';
@@ -64,8 +67,9 @@ function JudgePromptPanel() {
   return (
     <>
       <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-        用于催收 Agent类型的 LLM judge（reference 维度）：输入 expected_script、actual 与
-        strategy，输出 score / passed / dimensions / reason。仅直连 OpenAI
+        用于催收 Agent 类型的 LLM judge（reference 维度）：输入 expected_script、actual、
+        customer_tag、customer_strategy 与 strategy，按开场白 / 核心施压点 / 还款引导 /
+        异议应对四维评分并取平均分，输出 score / passed / dimensions / reason。仅直连 OpenAI
         兼容接口（JUDGE_API_BASE_URL / JUDGE_API_KEY / JUDGE_MODEL）时生效；回退外部 judge
         服务时由该服务自行管理提示词。
       </Typography.Paragraph>
@@ -456,6 +460,229 @@ function ScriptFieldsPanel() {
   );
 }
 
+interface StrategyIndicatorRow {
+  name?: string;
+  value?: string;
+}
+
+interface StrategyRow {
+  customerTag?: string;
+  indicators?: StrategyIndicatorRow[];
+}
+
+/**
+ * 客户标签策略配置：用例标签命中 customerTag 时，策略指标随 judge 输入下发并作为四维评分依据。
+ * 默认空配置；指标名称与内容都可增删改，空行提交前过滤。
+ */
+function ScriptStrategiesPanel() {
+  const { message } = AntdApp.useApp();
+  const queryClient = useQueryClient();
+  const [form] = Form.useForm<{ strategies: StrategyRow[] }>();
+
+  const settings = useQuery({
+    queryKey: ['script-strategies-settings'],
+    queryFn: api.scriptStrategiesSettings,
+    staleTime: 60_000,
+  });
+
+  const applySettings = (data: ScriptStrategiesSettings): void => {
+    queryClient.setQueryData(['script-strategies-settings'], data);
+    form.setFieldsValue({
+      strategies: data.strategies.map((strategy) => ({
+        customerTag: strategy.customerTag,
+        indicators: strategy.indicators.map((indicator) => ({
+          name: indicator.name,
+          value: indicator.value,
+        })),
+      })),
+    });
+  };
+
+  useEffect(() => {
+    if (!settings.data) return;
+    form.setFieldsValue({
+      strategies: settings.data.strategies.map((strategy) => ({
+        customerTag: strategy.customerTag,
+        indicators: strategy.indicators.map((indicator) => ({
+          name: indicator.name,
+          value: indicator.value,
+        })),
+      })),
+    });
+  }, [settings.data, form]);
+
+  const toInput = (rows: StrategyRow[] | undefined): ScriptStrategiesInput => ({
+    strategies: (rows ?? [])
+      .map((row) => {
+        const customerTag = (row.customerTag ?? '').trim();
+        const indicators = (row.indicators ?? [])
+          .map((indicator) => ({
+            name: (indicator.name ?? '').trim(),
+            value: (indicator.value ?? '').trim(),
+          }))
+          .filter((indicator) => indicator.name || indicator.value);
+        return { customerTag, indicators };
+      })
+      .filter((row) => row.customerTag || row.indicators.length),
+  });
+
+  const save = useMutation({
+    mutationFn: (input: ScriptStrategiesInput) => api.saveScriptStrategiesSettings(input),
+    onSuccess: (data) => {
+      message.success('已保存策略配置，下一次运行生效');
+      applySettings(data);
+    },
+    onError: (error: Error) => message.error('保存失败：' + error.message),
+  });
+
+  const reset = useMutation({
+    mutationFn: () => api.resetScriptStrategiesSettings(),
+    onSuccess: (data) => {
+      message.success('已清空策略配置');
+      applySettings(data);
+    },
+    onError: (error: Error) => message.error('清空失败：' + error.message),
+  });
+
+  const updatedAt = settings.data?.updatedAt
+    ? new Date(settings.data.updatedAt).toLocaleString('zh-CN')
+    : '未配置';
+  const savedCount = settings.data?.strategies.length ?? 0;
+
+  return (
+    <>
+      <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
+        {
+          '按客户标签维护催收策略指标（名称与内容均可增删改）。运行 LLM judge 时按用例标签匹配这里的客户标签，匹配到的指标会随话术一起交给 judge，作为四维评分的依据；未匹配到策略时 judge 仍会按四维打分。'
+        }
+      </Typography.Paragraph>
+      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+        {`当前状态：${updatedAt}；已保存 ${savedCount} 条策略`}
+      </Typography.Paragraph>
+      <Form
+        form={form}
+        layout="vertical"
+        onFinish={(values) => {
+          if (settings.data) save.mutate(toInput(values.strategies));
+        }}
+      >
+        <Form.List name="strategies">
+          {(strategies, { add: addStrategy, remove: removeStrategy }) => (
+            <Space direction="vertical" size={12} style={{ width: '100%' }}>
+              {strategies.map(({ key, name, ...restField }) => (
+                <Card
+                  key={key}
+                  size="small"
+                  title={`策略 ${name + 1}`}
+                  extra={
+                    <Button danger size="small" onClick={() => removeStrategy(name)}>
+                      删除策略
+                    </Button>
+                  }
+                >
+                  <Form.Item
+                    {...restField}
+                    name={[name, 'customerTag']}
+                    label="客户标签"
+                    rules={[{ max: 100, message: '客户标签不能超过 100 字' }]}
+                  >
+                    <Input placeholder="如：套贷骗贷（需与用例标签一致）" style={{ width: 320 }} />
+                  </Form.Item>
+                  <Form.List name={[name, 'indicators']}>
+                    {(indicators, { add: addIndicator, remove: removeIndicator }) => (
+                      <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                        {indicators.map(
+                          ({ key: indicatorKey, name: indicatorName, ...indicatorRest }) => (
+                            <Space
+                              key={indicatorKey}
+                              align="start"
+                              style={{ display: 'flex', width: '100%' }}
+                            >
+                              <Form.Item
+                                {...indicatorRest}
+                                name={[indicatorName, 'name']}
+                                rules={[{ max: 100, message: '指标名称不能超过 100 字' }]}
+                                style={{ marginBottom: 0 }}
+                              >
+                                <Input
+                                  placeholder="指标名称，如：催收类型"
+                                  style={{ width: 220 }}
+                                />
+                              </Form.Item>
+                              <Form.Item
+                                {...indicatorRest}
+                                name={[indicatorName, 'value']}
+                                rules={[{ max: 1000, message: '指标内容不能超过 1000 字' }]}
+                                style={{ marginBottom: 0, flex: 1 }}
+                              >
+                                <Input.TextArea
+                                  autoSize={{ minRows: 1, maxRows: 4 }}
+                                  placeholder="指标内容，如：电话（适用）、上门（适用）、诉讼（主要）"
+                                />
+                              </Form.Item>
+                              <Button danger onClick={() => removeIndicator(indicatorName)}>
+                                删除
+                              </Button>
+                            </Space>
+                          ),
+                        )}
+                        <Button
+                          type="dashed"
+                          onClick={() => addIndicator({ name: '', value: '' })}
+                          style={{ width: '100%' }}
+                        >
+                          新增指标
+                        </Button>
+                      </Space>
+                    )}
+                  </Form.List>
+                </Card>
+              ))}
+              <Button
+                type="dashed"
+                onClick={() =>
+                  addStrategy({
+                    customerTag: '',
+                    indicators: [
+                      { name: '', value: '' },
+                      { name: '', value: '' },
+                      { name: '', value: '' },
+                      { name: '', value: '' },
+                    ],
+                  })
+                }
+                style={{ width: '100%' }}
+              >
+                新增策略
+              </Button>
+            </Space>
+          )}
+        </Form.List>
+        <Space style={{ marginTop: 16 }}>
+          <Button
+            type="primary"
+            htmlType="submit"
+            loading={save.isPending}
+            disabled={!settings.data}
+          >
+            保存
+          </Button>
+          <Popconfirm
+            title="清空策略配置？"
+            description="清空后 LLM judge 将不带客户策略指标，仅按四维打分。"
+            okText="清空"
+            onConfirm={() => reset.mutate()}
+          >
+            <Button loading={reset.isPending} disabled={!settings.data?.configured}>
+              清空配置
+            </Button>
+          </Popconfirm>
+        </Space>
+      </Form>
+    </>
+  );
+}
+
 function ScriptConfigPanel() {
   return (
     <Tabs
@@ -476,6 +703,11 @@ function ScriptConfigPanel() {
           key: 'fields',
           label: '话术字段配置',
           children: <ScriptFieldsPanel />,
+        },
+        {
+          key: 'strategies',
+          label: '策略配置',
+          children: <ScriptStrategiesPanel />,
         },
       ]}
     />

@@ -12,6 +12,7 @@ interface RowOptions {
   metricReasons?: Record<string, string>;
   judgeError?: string;
   judgeMissing?: boolean;
+  judgeDimensions?: Record<string, number>;
   severity?: string;
   failureReason?: string;
   expectedScript?: string;
@@ -61,7 +62,12 @@ function makeRow(options: RowOptions): Record<string, unknown> {
           ? {}
           : options.judgeError
             ? { judge: { error: options.judgeError } }
-            : { judge: { score: 90 } }),
+            : {
+                judge: {
+                  score: 90,
+                  ...(options.judgeDimensions ? { dimensions: options.judgeDimensions } : {}),
+                },
+              }),
         ...(options.providerErrors
           ? { errors: options.providerErrors.map((message) => ({ message })) }
           : {}),
@@ -309,6 +315,47 @@ describe('Promptfoo 结果评分分析', () => {
     const allMissed = analysis.cases.find((item) => item.id === 'col-2')!;
     expect(allMissed.expectedFacts).toEqual(['本金']);
     expect(allMissed.missingFacts).toEqual(['本金']);
+  });
+
+  it('judge 四维评分按次保留，用例级取各次平均；旧运行无维度为 null', () => {
+    const result = wrap([
+      makeRow({
+        id: 'col-1',
+        metrics: { reference: 0.75 },
+        judgeDimensions: {
+          opening: 80,
+          pressure_point: 60,
+          repayment_guidance: 90,
+          objection_handling: 70,
+        },
+      }),
+      makeRow({
+        id: 'col-1',
+        metrics: { reference: 0.8 },
+        judgeDimensions: {
+          opening: 90,
+          pressure_point: 70,
+          repayment_guidance: 80,
+          objection_handling: 80,
+        },
+      }),
+      makeRow({ id: 'col-2', metrics: { reference: 0.9 } }),
+    ]);
+
+    const analysis = analyzePromptfooResult(result, 'collection-agent');
+
+    const first = analysis.cases.find((item) => item.id === 'col-1')!;
+    expect(first.attempts.map((attempt) => attempt.judgeDimensions)).toEqual([
+      { opening: 80, pressure_point: 60, repayment_guidance: 90, objection_handling: 70 },
+      { opening: 90, pressure_point: 70, repayment_guidance: 80, objection_handling: 80 },
+    ]);
+    expect(first.judgeDimensions).toEqual({
+      opening: 85,
+      pressure_point: 65,
+      repayment_guidance: 85,
+      objection_handling: 75,
+    });
+    expect(analysis.cases.find((item) => item.id === 'col-2')?.judgeDimensions).toBeNull();
   });
 
   it('judge 失败时跳过 reference 并重新归一化权重', () => {
