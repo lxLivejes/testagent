@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App as AntdApp,
@@ -478,6 +478,8 @@ function ScriptStrategiesPanel() {
   const { message } = AntdApp.useApp();
   const queryClient = useQueryClient();
   const [form] = Form.useForm<{ strategies: StrategyRow[] }>();
+  const [tagKeyword, setTagKeyword] = useState('');
+  const watchedStrategies = Form.useWatch('strategies', form);
 
   const settings = useQuery({
     queryKey: ['script-strategies-settings'],
@@ -548,6 +550,7 @@ function ScriptStrategiesPanel() {
     ? new Date(settings.data.updatedAt).toLocaleString('zh-CN')
     : '未配置';
   const savedCount = settings.data?.strategies.length ?? 0;
+  const keyword = tagKeyword.trim().toLowerCase();
 
   return (
     <>
@@ -559,6 +562,15 @@ function ScriptStrategiesPanel() {
       <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
         {`当前状态：${updatedAt}；已保存 ${savedCount} 条策略`}
       </Typography.Paragraph>
+      <Space style={{ marginBottom: 12 }}>
+        <Input
+          allowClear
+          placeholder="按客户标签筛选"
+          value={tagKeyword}
+          onChange={(event) => setTagKeyword(event.target.value)}
+          style={{ width: 320 }}
+        />
+      </Space>
       <Form
         form={form}
         layout="vertical"
@@ -567,96 +579,125 @@ function ScriptStrategiesPanel() {
         }}
       >
         <Form.List name="strategies">
-          {(strategies, { add: addStrategy, remove: removeStrategy }) => (
-            <Space direction="vertical" size={12} style={{ width: '100%' }}>
-              {strategies.map(({ key, name, ...restField }) => (
-                <Card
-                  key={key}
-                  size="small"
-                  title={`策略 ${name + 1}`}
-                  extra={
-                    <Button danger size="small" onClick={() => removeStrategy(name)}>
-                      删除策略
-                    </Button>
-                  }
-                >
-                  <Form.Item
-                    {...restField}
-                    name={[name, 'customerTag']}
-                    label="客户标签"
-                    rules={[{ max: 100, message: '客户标签不能超过 100 字' }]}
+          {(strategies, { add: addStrategy, remove: removeStrategy }) => {
+            const visibleStrategies = keyword
+              ? strategies.filter((strategy) =>
+                  ((watchedStrategies?.[strategy.name]?.customerTag ?? '') as string)
+                    .toLowerCase()
+                    .includes(keyword),
+                )
+              : strategies;
+            return (
+              <Space direction="vertical" size={12} style={{ width: '100%' }}>
+                {keyword ? (
+                  <Typography.Text type="secondary">
+                    {`共 ${strategies.length} 条策略，筛选后 ${visibleStrategies.length} 条`}
+                  </Typography.Text>
+                ) : null}
+                {keyword && !visibleStrategies.length ? (
+                  <Typography.Text type="secondary">
+                    {`没有匹配「${tagKeyword.trim()}」的客户标签策略`}
+                  </Typography.Text>
+                ) : null}
+                {visibleStrategies.map(({ key, name, ...restField }) => (
+                  <Card
+                    key={key}
+                    size="small"
+                    title={`策略 ${name + 1}`}
+                    extra={
+                      <Button danger size="small" onClick={() => removeStrategy(name)}>
+                        删除策略
+                      </Button>
+                    }
                   >
-                    <Input placeholder="如：套贷骗贷（需与用例标签一致）" style={{ width: 320 }} />
-                  </Form.Item>
-                  <Form.List name={[name, 'indicators']}>
-                    {(indicators, { add: addIndicator, remove: removeIndicator }) => (
-                      <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                        {indicators.map(
-                          ({ key: indicatorKey, name: indicatorName, ...indicatorRest }) => (
-                            <Space
-                              key={indicatorKey}
-                              align="start"
-                              style={{ display: 'flex', width: '100%' }}
-                            >
-                              <Form.Item
-                                {...indicatorRest}
-                                name={[indicatorName, 'name']}
-                                rules={[{ max: 100, message: '指标名称不能超过 100 字' }]}
-                                style={{ marginBottom: 0 }}
+                    <Form.Item
+                      {...restField}
+                      name={[name, 'customerTag']}
+                      label="客户标签"
+                      rules={[{ max: 100, message: '客户标签不能超过 100 字' }]}
+                    >
+                      <Input
+                        placeholder="如：套贷骗贷（需与用例标签一致）"
+                        style={{ width: 320 }}
+                      />
+                    </Form.Item>
+                    <Form.List name={[name, 'indicators']}>
+                      {(indicators, { add: addIndicator, remove: removeIndicator }) => (
+                        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+                          {indicators.map(
+                            ({ key: indicatorKey, name: indicatorName, ...indicatorRest }) => (
+                              <div
+                                key={indicatorKey}
+                                style={{
+                                  display: 'flex',
+                                  gap: 8,
+                                  width: '100%',
+                                  alignItems: 'flex-start',
+                                }}
                               >
-                                <Input
-                                  placeholder="指标名称，如：催收类型"
-                                  style={{ width: 220 }}
-                                />
-                              </Form.Item>
-                              <Form.Item
-                                {...indicatorRest}
-                                name={[indicatorName, 'value']}
-                                rules={[{ max: 1000, message: '指标内容不能超过 1000 字' }]}
-                                style={{ marginBottom: 0, flex: 1 }}
-                              >
-                                <Input.TextArea
-                                  autoSize={{ minRows: 1, maxRows: 4 }}
-                                  placeholder="指标内容，如：电话（适用）、上门（适用）、诉讼（主要）"
-                                />
-                              </Form.Item>
-                              <Button danger onClick={() => removeIndicator(indicatorName)}>
-                                删除
-                              </Button>
-                            </Space>
-                          ),
-                        )}
-                        <Button
-                          type="dashed"
-                          onClick={() => addIndicator({ name: '', value: '' })}
-                          style={{ width: '100%' }}
-                        >
-                          新增指标
-                        </Button>
-                      </Space>
-                    )}
-                  </Form.List>
-                </Card>
-              ))}
-              <Button
-                type="dashed"
-                onClick={() =>
-                  addStrategy({
-                    customerTag: '',
-                    indicators: [
-                      { name: '', value: '' },
-                      { name: '', value: '' },
-                      { name: '', value: '' },
-                      { name: '', value: '' },
-                    ],
-                  })
-                }
-                style={{ width: '100%' }}
-              >
-                新增策略
-              </Button>
-            </Space>
-          )}
+                                <Form.Item
+                                  {...indicatorRest}
+                                  name={[indicatorName, 'name']}
+                                  rules={[{ max: 100, message: '指标名称不能超过 100 字' }]}
+                                  style={{ marginBottom: 0, width: 220, flexShrink: 0 }}
+                                >
+                                  <Input placeholder="指标名称，如：催收类型" />
+                                </Form.Item>
+                                <Form.Item
+                                  {...indicatorRest}
+                                  name={[indicatorName, 'value']}
+                                  rules={[{ max: 1000, message: '指标内容不能超过 1000 字' }]}
+                                  style={{ marginBottom: 0, flex: 1, minWidth: 0 }}
+                                >
+                                  <Input.TextArea
+                                    autoSize={{ minRows: 1, maxRows: 4 }}
+                                    placeholder="指标内容，如：电话（适用）、上门（适用）、诉讼（主要）"
+                                  />
+                                </Form.Item>
+                                <Button
+                                  danger
+                                  style={{ flexShrink: 0 }}
+                                  onClick={() => removeIndicator(indicatorName)}
+                                >
+                                  删除
+                                </Button>
+                              </div>
+                            ),
+                          )}
+                          <Button
+                            type="dashed"
+                            onClick={() => addIndicator({ name: '', value: '' })}
+                            style={{ width: '100%' }}
+                          >
+                            新增指标
+                          </Button>
+                        </Space>
+                      )}
+                    </Form.List>
+                  </Card>
+                ))}
+                <Button
+                  type="dashed"
+                  onClick={() => {
+                    // 筛选状态下新增的空策略不匹配任何关键字，先清空筛选避免看不到新条目
+                    setTagKeyword('');
+                    addStrategy({
+                      customerTag: '',
+                      indicators: [
+                        { name: '', value: '' },
+                        { name: '', value: '' },
+                        { name: '', value: '' },
+                        { name: '', value: '' },
+                      ],
+                    });
+                  }}
+                  style={{ width: '100%' }}
+                >
+                  新增策略
+                </Button>
+              </Space>
+            );
+          }}
         </Form.List>
         <Space style={{ marginTop: 16 }}>
           <Button
