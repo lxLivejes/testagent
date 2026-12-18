@@ -607,6 +607,11 @@ export default function RunsPage() {
   const [scoreCase, setScoreCase] = useState<RunAnalysisCase | null>(null);
   const [judgeCaseId, setJudgeCaseId] = useState<string | null>(null);
   const [streamsOpen, setStreamsOpen] = useState(false);
+  // 标签策略弹窗：展示哪些标签、当前选中哪个；运行详情点标签传单个，判定弹窗传用例全部标签
+  const [strategyModal, setStrategyModal] = useState<{
+    tags: string[];
+    activeTag: string | null;
+  } | null>(null);
 
   const meta = useQuery({ queryKey: ['meta'], queryFn: api.meta, staleTime: 60_000 });
   const agents = useQuery({ queryKey: ['agents'], queryFn: api.agents, staleTime: 60_000 });
@@ -615,7 +620,6 @@ export default function RunsPage() {
     queryFn: () => api.caseTags(),
     staleTime: 60_000,
   });
-  const typeLabelById = new Map((meta.data?.types ?? []).map((type) => [type.id, type.label]));
   const runs = useQuery({
     queryKey: [
       'runs',
@@ -688,6 +692,13 @@ export default function RunsPage() {
     queryFn: () => api.runStreams(selectedId!),
     enabled: Boolean(selectedId) && streamsOpen,
     retry: false,
+  });
+  // 只在打开标签弹窗时读取策略配置，与设置页共用缓存
+  const strategySettings = useQuery({
+    queryKey: ['script-strategies-settings'],
+    queryFn: api.scriptStrategiesSettings,
+    enabled: Boolean(strategyModal),
+    staleTime: 60_000,
   });
 
   const createRun = useMutation({
@@ -1117,6 +1128,11 @@ export default function RunsPage() {
     judgeCaseId && analysisData
       ? (analysisData.analysis.cases.find((item) => item.id === judgeCaseId) ?? null)
       : null;
+  const strategyTags = strategyModal?.tags ?? [];
+  const activeStrategyTag = strategyModal?.activeTag ?? strategyTags[0] ?? null;
+  const activeStrategy = strategySettings.data?.strategies.find(
+    (item) => item.customerTag === activeStrategyTag,
+  );
 
   // 多次执行直接平铺每次执行，不再展示汇总行；单次执行保留用例行
   const analysisRows: AnalysisRow[] = analysisData
@@ -1351,6 +1367,7 @@ export default function RunsPage() {
           setScoreCase(null);
           setJudgeCaseId(null);
           setStreamsOpen(false);
+          setStrategyModal(null);
         }}
         width={1100}
         title={`运行详情 ${detail.data ? formatRunNumber(detail.data.seq) : ''}`}
@@ -1375,20 +1392,22 @@ export default function RunsPage() {
                 输入：{detailInputs}
               </Typography.Text>
             ) : null}
-            <Space wrap>
-              <Tag color={statusColor(detail.data.status)}>{statusLabel(detail.data.status)}</Tag>
-              <Select<RunMark>
-                allowClear
-                placeholder="无标记"
-                style={{ width: 110 }}
-                value={detail.data.mark ?? undefined}
-                onChange={(next: RunMark | undefined) =>
-                  setMark.mutate({ id: detail.data!.id, mark: next ?? null })
-                }
-                options={markOptions}
-              />
-              <span>{typeLabelById.get(detail.data.type) ?? detail.data.type}</span>
-              <span>创建于 {new Date(detail.data.createdAt).toLocaleString('zh-CN')}</span>
+            <Space wrap size="small" align="center">
+              <Typography.Text strong>标签</Typography.Text>
+              {detail.data.tags.length ? (
+                detail.data.tags.map((tag) => (
+                  <Tag
+                    key={tag}
+                    color="blue"
+                    style={{ cursor: 'pointer' }}
+                    onClick={() => setStrategyModal({ tags: [tag], activeTag: tag })}
+                  >
+                    {tag}
+                  </Tag>
+                ))
+              ) : (
+                <Typography.Text type="secondary">-</Typography.Text>
+              )}
             </Space>
             {detail.data.error ? (
               <Typography.Text type="danger">{detail.data.error}</Typography.Text>
@@ -1658,7 +1677,23 @@ export default function RunsPage() {
                           )}
                         </div>
                         <div style={{ width: 480, flexShrink: 0 }}>
-                          <Card size="small" title="评分明细">
+                          <Card
+                            size="small"
+                            title="评分明细"
+                            extra={
+                              <Button
+                                size="small"
+                                onClick={() =>
+                                  setStrategyModal({
+                                    tags: judgeCase.tags ?? [],
+                                    activeTag: (judgeCase.tags ?? [])[0] ?? null,
+                                  })
+                                }
+                              >
+                                标签
+                              </Button>
+                            }
+                          >
                             <Table<ScoreBreakdownRow>
                               size="small"
                               rowKey="name"
@@ -1878,6 +1913,74 @@ export default function RunsPage() {
                     ),
                   }))}
                 />
+              )}
+            </Modal>
+            <Modal
+              title="策略配置"
+              open={Boolean(strategyModal)}
+              onCancel={() => setStrategyModal(null)}
+              width={720}
+              footer={
+                <ModalFooter
+                  cancelText="关闭"
+                  confirmText=""
+                  onCancel={() => setStrategyModal(null)}
+                />
+              }
+            >
+              {!strategyModal ? null : strategyTags.length === 0 ? (
+                <Typography.Text type="secondary">该用例没有标签。</Typography.Text>
+              ) : (
+                <Space direction="vertical" style={{ width: '100%' }} size="middle">
+                  <Space wrap size="small" align="center">
+                    <Typography.Text strong>标签</Typography.Text>
+                    {strategyTags.map((tag) => (
+                      <Tag
+                        key={tag}
+                        color={tag === activeStrategyTag ? 'blue' : 'default'}
+                        style={{ cursor: 'pointer' }}
+                        onClick={() => setStrategyModal({ tags: strategyTags, activeTag: tag })}
+                      >
+                        {tag}
+                      </Tag>
+                    ))}
+                  </Space>
+                  {strategySettings.isLoading ? (
+                    <Spin />
+                  ) : strategySettings.isError ? (
+                    <Typography.Text type="danger">
+                      加载策略配置失败：{strategySettings.error?.message ?? '未知错误'}
+                    </Typography.Text>
+                  ) : !activeStrategy ? (
+                    <Typography.Text type="secondary">
+                      「{activeStrategyTag ?? '-'}」未配置关联策略
+                    </Typography.Text>
+                  ) : (
+                    <>
+                      <Typography.Text strong>
+                        关联策略：{activeStrategy.customerTag}
+                      </Typography.Text>
+                      <Table
+                        size="small"
+                        rowKey="name"
+                        pagination={false}
+                        dataSource={activeStrategy.indicators}
+                        columns={[
+                          { title: '指标名称', dataIndex: 'name', width: 180 },
+                          {
+                            title: '指标内容',
+                            dataIndex: 'value',
+                            render: (value: string) => (
+                              <div style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
+                                {value || '-'}
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
+                    </>
+                  )}
+                </Space>
               )}
             </Modal>
           </Space>
