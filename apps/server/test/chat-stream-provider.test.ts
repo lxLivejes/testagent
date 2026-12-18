@@ -120,6 +120,52 @@ describe('chat-stream provider', () => {
     expect(body).toEqual({ inherited: 'keep', team_id: '42', empty: '', message: '真实问题' });
   });
 
+  it('自定义字段值以 { 或 [ 开头时按 JSON 解析，解析失败或普通值保持字符串', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response('event: chunk\ndata: {"content":"好"}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new ChatStreamProvider({
+      id: 'chat-test',
+      config: {
+        ...BASE_CONFIG,
+        request: {
+          customFields: [
+            { field: 'tags', value: '[]' },
+            { field: 'pairs', value: '  [1, {"a": true}]  ' },
+            { field: 'filter', value: '{"status":"open","ids":[1,2]}' },
+            { field: 'broken', value: '{not json}' },
+            { field: 'brokenArray', value: '[1,' },
+            { field: 'plain', value: 'hello' },
+            { field: 'quoted', value: '"text"' },
+            { field: 'empty', value: '' },
+          ],
+        },
+      },
+    });
+    await provider.callApi('问题');
+
+    const body = JSON.parse(String((fetchMock.mock.calls[0]?.[1] as RequestInit).body)) as Record<
+      string,
+      unknown
+    >;
+    expect(body).toEqual({
+      tags: [],
+      pairs: [1, { a: true }],
+      filter: { status: 'open', ids: [1, 2] },
+      broken: '{not json}',
+      brokenArray: '[1,',
+      plain: 'hello',
+      quoted: '"text"',
+      empty: '',
+      message: '问题',
+    });
+  });
+
   it('兼容标准 SSE：event: chunk + content 仍按原口径拼接', async () => {
     const fetchMock = vi
       .fn()

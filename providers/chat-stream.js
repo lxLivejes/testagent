@@ -191,6 +191,21 @@ function finalizeScriptOutput(rawOutput, fields) {
  * 「调用工具: list_files」），这里一并解析进 metadata.toolCalls（只有工具名）。
  * 请求体与原始流写入 metadata，供运行详情回看。
  */
+/**
+ * 自定义请求字段值：以 { 或 [ 开头的字符串尝试按 JSON 解析为对象/数组；
+ * 解析失败或其余值保持原字符串，避免改变 '42' 之类既有字段的类型。
+ */
+function parseCustomFieldValue(value) {
+  if (typeof value !== 'string') return value ?? '';
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
 module.exports = class ChatStreamProvider {
   constructor(options = {}) {
     this.providerId = options.id || 'testagent-chat';
@@ -208,7 +223,7 @@ module.exports = class ChatStreamProvider {
     for (const item of req.customFields || []) {
       const field = typeof item?.field === 'string' ? item.field.trim() : '';
       if (!field) continue;
-      body[field] = typeof item?.value === 'string' ? item.value : (item?.value ?? '');
+      body[field] = parseCustomFieldValue(item?.value);
     }
     // message 最后写入：与自定义字段重名时以 message 为准
     body[req.messageField || 'message'] = prompt;

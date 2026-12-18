@@ -368,7 +368,7 @@ export default function AgentConfigPanel() {
               </Form.Item>
               <Form.Item
                 label="自定义请求字段"
-                extra="与 message 同级写入请求体顶层（SSE / JSON）；备注仅用于说明，不会下发；与 message 重名时以 message 为准"
+                extra="与 message 同级写入请求体顶层（SSE / JSON）；以 { 或 [ 开头的值按 JSON 解析为对象/数组（解析失败按原字符串发送）；备注仅用于说明，不会下发；与 message 重名时以 message 为准"
               >
                 <Form.List name="customFields">
                   {(fields, { add, remove }) => (
@@ -382,7 +382,7 @@ export default function AgentConfigPanel() {
                           </Col>
                           <Col span={9}>
                             <Form.Item name={[field.name, 'value']} style={{ marginBottom: 0 }}>
-                              <Input placeholder="值（可为空）" />
+                              <Input placeholder="值（可为空，支持 JSON 对象/数组）" />
                             </Form.Item>
                           </Col>
                           <Col span={6}>

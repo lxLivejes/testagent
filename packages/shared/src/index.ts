@@ -19,6 +19,8 @@ export const AgentResponseSchema = z.object({
 /**
  * 自定义请求字段：与 message 同级写入请求体顶层（SSE / JSON）。
  * - field 必填；value 允许空串；remark 只做页面说明，不下发；
+ * - value 仍按字符串存储；以 `{` / `[` 开头的值在 provider 下发时尝试按 JSON 解析为对象/数组，
+ *   解析失败或其余值保持原字符串；
  * - 与 message 字段重名时以 message 为准（provider 最后写入 message）。
  */
 export const CustomRequestFieldSchema = z.object({
