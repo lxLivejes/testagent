@@ -769,7 +769,7 @@ export default function RunsPage() {
     {
       title: '执行编号',
       dataIndex: 'seq',
-      width: 88,
+      width: 66,
       render: (value: number, row: Run) => (
         <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
       ),
@@ -851,15 +851,8 @@ export default function RunsPage() {
       },
     },
     {
-      title: '创建时间',
-      dataIndex: 'createdAt',
-      // 136px 基础上再缩短三分之一
-      width: 90,
-      render: (value: string) => new Date(value).toLocaleString('zh-CN'),
-    },
-    {
       title: '操作',
-      width: 140,
+      width: 70,
       render: (_value: unknown, row: Run) => (
         <Space size={4} wrap>
           <Button
@@ -892,6 +885,13 @@ export default function RunsPage() {
           </Dropdown>
         </Space>
       ),
+    },
+    {
+      title: '创建时间',
+      dataIndex: 'createdAt',
+      // 136px 基础上再缩短三分之一
+      width: 90,
+      render: (value: string) => new Date(value).toLocaleString('zh-CN'),
     },
   ];
 
@@ -1388,9 +1388,21 @@ export default function RunsPage() {
         ) : (
           <Space direction="vertical" style={{ width: '100%' }} size="middle">
             {detailInputs ? (
-              <Typography.Text strong style={{ whiteSpace: 'normal', wordBreak: 'break-word' }}>
-                输入：{detailInputs}
-              </Typography.Text>
+              <Space wrap size="small" align="center">
+                <Typography.Text strong>输入</Typography.Text>
+                <Tag
+                  color="blue"
+                  style={{
+                    whiteSpace: 'normal',
+                    wordBreak: 'break-word',
+                    height: 'auto',
+                    lineHeight: 1.6,
+                    marginInlineEnd: 0,
+                  }}
+                >
+                  {detailInputs}
+                </Tag>
+              </Space>
             ) : null}
             <Space wrap size="small" align="center">
               <Typography.Text strong>标签</Typography.Text>
@@ -1681,17 +1693,22 @@ export default function RunsPage() {
                             size="small"
                             title="评分明细"
                             extra={
-                              <Button
-                                size="small"
-                                onClick={() =>
-                                  setStrategyModal({
-                                    tags: judgeCase.tags ?? [],
-                                    activeTag: (judgeCase.tags ?? [])[0] ?? null,
-                                  })
-                                }
-                              >
-                                标签
-                              </Button>
+                              judgeCase.tags?.length ? (
+                                <Space size={4} wrap>
+                                  {judgeCase.tags.map((tag) => (
+                                    <Tag
+                                      key={tag}
+                                      color="blue"
+                                      style={{ cursor: 'pointer', marginInlineEnd: 0 }}
+                                      onClick={() =>
+                                        setStrategyModal({ tags: judgeCase.tags, activeTag: tag })
+                                      }
+                                    >
+                                      {tag}
+                                    </Tag>
+                                  ))}
+                                </Space>
+                              ) : null
                             }
                           >
                             <Table<ScoreBreakdownRow>
@@ -1920,6 +1937,7 @@ export default function RunsPage() {
               open={Boolean(strategyModal)}
               onCancel={() => setStrategyModal(null)}
               width={720}
+              zIndex={1200}
               footer={
                 <ModalFooter
                   cancelText="关闭"
