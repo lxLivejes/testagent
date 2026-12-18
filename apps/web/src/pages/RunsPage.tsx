@@ -756,10 +756,9 @@ export default function RunsPage() {
 
   const columns: TableProps<Run>['columns'] = [
     {
-      title: '编号',
+      title: '执行编号',
       dataIndex: 'seq',
-      // 列宽按需求压到一半，再放宽一个数字宽度
-      width: 68,
+      width: 88,
       render: (value: number, row: Run) => (
         <a onClick={() => setSelectedId(row.id)}>{formatRunNumber(value)}</a>
       ),
@@ -1094,19 +1093,11 @@ export default function RunsPage() {
   const selectedTypeKind = (meta.data?.types ?? []).find((type) => type.id === selectedType)?.kind;
   const isPromptfoo = selectedTypeKind === 'promptfoo';
   const isP8 = selectedTypeKind === 'p8';
-  // 催收话术 suite 只接受 AG-UI Agent；P8 评测集只接受 P8 Agent；单轮 LLM 暂不参与评测
-  const isAguiSuite = selectedType === 'collection-agent';
+  // P8 评测集只接受 P8 Agent；对话评测集接受 SSE / AG-UI 对话 Agent；单轮 LLM 暂不参与评测
   const agentOptions = (agents.data ?? [])
     .filter((agent) => {
       const kind = agent.config.kind ?? 'chat';
       if (isP8) return kind === 'p8';
-      if (isPromptfoo) {
-        return (
-          kind !== 'llm' &&
-          kind !== 'p8' &&
-          (!isAguiSuite || agent.config.response.format === 'agui')
-        );
-      }
       return kind !== 'llm' && kind !== 'p8';
     })
     .map((agent) => ({ value: agent.id, label: agent.name }));
@@ -1147,7 +1138,7 @@ export default function RunsPage() {
   const applyTextFilters = () => {
     const seq = parseRunSeq(seqInput);
     if (seqInput.trim() && seq === undefined) {
-      message.error('编号格式应为 RUN0000001 或数字');
+      message.error('执行编号格式应为 RUN0000001 或数字');
       return;
     }
     const nextCaseId = caseIdInput.trim() || undefined;
@@ -1174,7 +1165,7 @@ export default function RunsPage() {
         <Space wrap>
           <Input
             allowClear
-            placeholder="编号，如 RUN0000001"
+            placeholder="执行编号，如 RUN0000001"
             style={{ width: 200 }}
             value={seqInput}
             onChange={(event) => {
@@ -1341,13 +1332,7 @@ export default function RunsPage() {
             <Select
               options={agentOptions}
               allowClear
-              placeholder={
-                isP8
-                  ? '选择 P8 Agent'
-                  : isAguiSuite
-                    ? '选择 AG-UI 响应格式的 Agent'
-                    : '选择 Agent（Promptfoo 评测必选）'
-              }
+              placeholder={isP8 ? '选择 P8 Agent' : '选择 Agent（Promptfoo 评测必选）'}
             />
           </Form.Item>
           <Form.Item name="note" label="备注">

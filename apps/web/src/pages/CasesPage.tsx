@@ -712,20 +712,12 @@ export default function CasesPage() {
   const selectedType = runCase ? typeBySuite.get(runCase.suite) : undefined;
   const runKind = selectedType?.kind;
 
-  // P8 评测集只接受 P8 Agent；对话评测集接受 SSE / AG-UI 对话 Agent，
-  // 只有内置 collection-agent 仍要求 AG-UI；单轮 LLM 暂不参与
-  const runAguiOnly = selectedType?.id === 'collection-agent';
+  // P8 评测集只接受 P8 Agent；对话评测集接受 SSE / AG-UI 对话 Agent；单轮 LLM 暂不参与
   const agentOptions = (agents.data ?? [])
     .filter((agent) => {
       const kind = agent.config.kind ?? 'chat';
       if (runKind === 'p8') return kind === 'p8';
-      if (runKind === 'promptfoo') {
-        return (
-          kind !== 'llm' &&
-          kind !== 'p8' &&
-          (!runAguiOnly || agent.config.response.format === 'agui')
-        );
-      }
+      if (runKind === 'promptfoo') return kind !== 'llm' && kind !== 'p8';
       return false;
     })
     .map((agent) => ({ value: agent.id, label: agent.name }));
@@ -1129,7 +1121,7 @@ export default function CasesPage() {
           >
             <Select
               options={agentOptions}
-              placeholder={runKind === 'p8' ? '选择 P8 Agent' : '选择 AG-UI 响应格式的 Agent'}
+              placeholder={runKind === 'p8' ? '选择 P8 Agent' : '选择 Agent'}
             />
           </Form.Item>
           <Form.Item name="repeat" label="重复次数" rules={[{ required: true }]}>

@@ -10,7 +10,7 @@ import { validation } from '../../errors.js';
  * 运行配置生成：从数据库用例生成 Promptfoo YAML。
  * - suite 即 case_sets.id，kind 必须是 promptfoo；collection-agent 是内置对话套件。
  * - 确定性断言 tool / facts / boundary / reference 对任意对话评测集通用。
- * - collection-agent 沿用 AG-UI；其他对话评测集按 Agent 的响应格式选 provider。
+ * - 对话评测集（含 collection-agent）按 Agent 的响应格式选 provider。
  *
  * 生成物只含确定性断言，不含任何密钥；Agent 鉴权配置通过子进程 EVAL_AGENT_CONFIG 注入（见 runner.ts）。
  */
@@ -105,11 +105,6 @@ export async function buildPromptfooConfig(
   const unknown = caseIds.filter((id) => !cases.some((c) => c.id === id));
   if (unknown.length) {
     throw validation(`未知用例：${unknown.join(', ')}`);
-  }
-
-  const agentFormat = input.agentConfig?.response?.format ?? 'sse';
-  if (input.suite === 'collection-agent' && agentFormat !== 'agui') {
-    throw validation('催收话术评测需要 AG-UI 响应格式的 Agent');
   }
 
   const provider = pickProvider(input.agentConfig);

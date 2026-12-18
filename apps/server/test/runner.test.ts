@@ -781,7 +781,7 @@ describe('运行配置生成', () => {
     expect(built.text).toContain('metric: boundary');
   });
 
-  it('催收用例需要 AG-UI Agent', async () => {
+  it('催收用例也支持 SSE Agent：按响应格式走 chat-stream provider', async () => {
     const { db } = makeStore([
       {
         suite: 'collection-agent',
@@ -794,18 +794,18 @@ describe('运行配置生成', () => {
         },
       },
     ]);
-    await expect(
-      import('../src/modules/runs/config.js').then((m) =>
-        m.buildPromptfooConfig(db, {
-          suite: 'collection-agent',
-          agentConfig: {
-            baseUrl: 'http://127.0.0.1:1',
-            response: { format: 'sse', timeoutMs: 1000 },
-            auth: { type: 'none' },
-          },
-        }),
-      ),
-    ).rejects.toThrow('AG-UI');
+    const built = await import('../src/modules/runs/config.js').then((m) =>
+      m.buildPromptfooConfig(db, {
+        suite: 'collection-agent',
+        agentConfig: {
+          baseUrl: 'http://127.0.0.1:1',
+          response: { format: 'sse', timeoutMs: 1000 },
+          auth: { type: 'none' },
+        },
+      }),
+    );
+    expect(built.providerId).toContain('chat-stream.js');
+    expect(built.providerLabel).toBe('testagent-chat');
   });
 
   it('caseIds 只生成选中的用例', async () => {
